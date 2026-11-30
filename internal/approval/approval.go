@@ -4,12 +4,19 @@ package approval
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
-	"fmt"
 	"sort"
 	"sync"
 	"time"
 )
+
+// MaxPerTask is how many places a task has for requests that wait for approval.
+const MaxPerTask = 10
+
+// maxGone is how many requests the queue remembers once they stopped waiting with no decision, so that a late decision
+// gets the reason.
+const maxGone = 1 << 10
 
 // Request describes what is waiting, for the human who decides.
 type Request struct {
@@ -30,30 +37,57 @@ type pending struct {
 
 // Queue holds the parked requests.
 type Queue struct {
-	mu     sync.Mutex
-	next   uint64
-	m      map[string]*pending
-	denied map[string]int // per task DenyTask ran for, until Forget: how many of its requests Park denied since
-	now    func() time.Time
+	mu      sync.Mutex
+	next    uint64
+	m       map[string]*pending
+	held    map[string]int   // per task, the places Reserve gave out that are not given back yet
+	gone    map[string]error // the last maxGone requests that stopped waiting with no decision, and why
+	goneIDs []string         // gone's keys, oldest first
+	denied  map[string]int   // per task DenyTask ran for, until Forget: how many of its requests Park denied since
+	now     func() time.Time
 }
 
 // NewQueue makes an empty queue.
 func NewQueue() *Queue {
-	return &Queue{m: map[string]*pending{}, denied: map[string]int{}, now: time.Now}
+	return &Queue{m: map[string]*pending{}, held: map[string]int{}, gone: map[string]error{}, denied: map[string]int{}, now: time.Now}
 }
 
-// Outcomes of Wait, logged as the reason.
+// Outcomes of Reserve and of the wait, logged as the reason.
 var (
-	ErrDenied  = errors.New("approval_denied")
-	ErrTimeout = errors.New("approval_timeout")
-	ErrUnknown = errors.New("no such approval")
+	ErrDenied    = errors.New("approval_denied")
+	ErrTimeout   = errors.New("approval_timeout")   // the wait's deadline passed
+	ErrCancelled = errors.New("approval_cancelled") // the wait's context was cancelled, as when the agent hangs up
+	ErrLimit     = errors.New("approval_limit")     // the task holds all its places already
+	ErrUnknown   = errors.New("no such approval")
 )
 
-// Park registers r and returns its id plus a wait function. Splitting the two lets the caller log the id before blocking.
+// Reserve takes one of task's MaxPerTask places and returns the function that gives it back. It refuses with ErrLimit
+// when task holds them all, so one task can't bury the requests of others in the list. A request holds its place from
+// before its body is read until its wait ends: a request whose body is still on its way holds a connection too.
+func (q *Queue) Reserve(task string) (func(), error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.held[task] >= MaxPerTask {
+		return nil, ErrLimit
+	}
+	q.held[task]++
+	return func() {
+		q.mu.Lock()
+		defer q.mu.Unlock()
+		if q.held[task]--; q.held[task] == 0 {
+			delete(q.held, task)
+		}
+	}, nil
+}
+
+// Park registers r, which holds a place from Reserve, and returns its id plus a wait function. Splitting the two lets
+// the caller log the id before blocking. Ids are random: the daemon makes a new queue at each start, and a counter
+// would name a request after a restart with an id the owner saw before it.
 func (q *Queue) Park(r Request) (string, func(ctx context.Context) error) {
 	q.mu.Lock()
+	defer q.mu.Unlock()
 	q.next++
-	r.ID = fmt.Sprintf("a%d", q.next)
+	r.ID = rand.Text()
 	r.Created = q.now()
 	p := &pending{Request: r, seq: q.next, ch: make(chan bool, 1)}
 	if n, ok := q.denied[r.Task]; ok {
@@ -62,18 +96,15 @@ func (q *Queue) Park(r Request) (string, func(ctx context.Context) error) {
 	} else {
 		q.m[r.ID] = p
 	}
-	q.mu.Unlock()
 	return r.ID, func(ctx context.Context) error {
-		defer q.remove(r.ID)
 		var ok bool
 		select {
 		case ok = <-p.ch:
 		case <-ctx.Done():
-			select {
-			case ok = <-p.ch: // decided as ctx ended, as when a revoke denies the request, then cuts it off
-			default:
-				return ErrTimeout
+			if why := q.leave(p, ctx.Err()); why != nil {
+				return why
 			}
+			ok = <-p.ch // decided as the context ended, as when a revoke denies the request, then cuts it off
 		}
 		if !ok {
 			return ErrDenied
@@ -82,19 +113,41 @@ func (q *Queue) Park(r Request) (string, func(ctx context.Context) error) {
 	}
 }
 
-func (q *Queue) remove(id string) {
+// leave takes p out of the queue once its wait's context has ended with err, and returns why: ErrTimeout or
+// ErrCancelled. A decision from then on gets the same reason. leave returns nil if p was decided first: Decide and
+// DenyTask take p out under q.mu too, and send the decision before they unlock it.
+func (q *Queue) leave(p *pending, err error) error {
 	q.mu.Lock()
-	delete(q.m, id)
-	q.mu.Unlock()
+	defer q.mu.Unlock()
+	if q.m[p.ID] != p {
+		return nil
+	}
+	why := ErrCancelled
+	if errors.Is(err, context.DeadlineExceeded) {
+		why = ErrTimeout
+	}
+	delete(q.m, p.ID)
+	q.gone[p.ID] = why
+	q.goneIDs = append(q.goneIDs, p.ID)
+	if len(q.goneIDs) > maxGone {
+		delete(q.gone, q.goneIDs[0])
+		q.goneIDs = q.goneIDs[1:]
+	}
+	return why
 }
 
 // Decide approves or denies one parked request. The request leaves the queue at once, so a second decision fails. If
-// log is not nil, it records the decision before the request hears of it; if log fails, the request stays parked.
+// log is not nil, it records the decision before the request hears of it; if log fails, the request stays parked. A
+// request that stopped waiting first gets no decision: Decide returns why, ErrTimeout or ErrCancelled, and does not
+// call log.
 func (q *Queue) Decide(id string, ok bool, log func(Request) error) (Request, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	p, found := q.m[id]
 	if !found {
+		if why := q.gone[id]; why != nil {
+			return Request{}, why
+		}
 		return Request{}, ErrUnknown
 	}
 	if log != nil {

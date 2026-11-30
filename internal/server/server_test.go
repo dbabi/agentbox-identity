@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -441,5 +442,158 @@ func TestSweepAndBadInput(t *testing.T) {
 	}
 	if _, err := Listen("/tmp/" + strings.Repeat("x", 120)); err == nil {
 		t.Fatal("long socket path accepted")
+	}
+}
+
+// The owner decides on a request that has timed out. approve and deny fail with 409 approval_timeout, and log nothing.
+func TestApproveAfterTimeout(t *testing.T) {
+	e := newEnv(t)
+	e.s.Broker.ApprovalTimeout = 50 * time.Millisecond
+	cr := e.create(t, "task_000000000000000000000000T1", "notes:admin")
+	if code, b := call(t, UnixClient(cr.Socket), "DELETE", "/svc/notes/notes/1", cr.Token, nil); code != http.StatusForbidden || !bytes.Contains(b, []byte(`"approval_timeout"`)) {
+		t.Fatalf("the request: %d %s", code, b)
+	}
+	var id string
+	for _, r := range e.records(t) {
+		if r.Type == "approval_wait" {
+			id = r.Approval
+		}
+	}
+	for _, verb := range []string{"approve", "deny"} {
+		if code, b := call(t, e.ctl, "POST", "/approvals/"+id+"/"+verb, "", DecideReq{Actor: "owner"}); code != http.StatusConflict || !bytes.Contains(b, []byte(`{"error":"approval_timeout"}`)) {
+			t.Errorf("%s: %d %s", verb, code, b)
+		}
+	}
+	for _, r := range e.records(t) {
+		if r.Type == "approval_decide" {
+			t.Errorf("record %+v", r)
+		}
+	}
+}
+
+// A parked request stops waiting when its agent hangs up, with a body or without one. It leaves the list, its record
+// says approval_cancelled, and a late approve gets 409. When its task expires, the sweep denies it, as a revoke does,
+// though the agent has sent the first byte of a next request: Go's server then no longer watches the connection.
+func TestParkedRequestLeavesWithItsAgent(t *testing.T) {
+	hangUp := func(_ *env, conn net.Conn) { conn.Close() }
+	for _, c := range []struct {
+		name, body, next string // next is sent once the request is parked
+		end              func(e *env, conn net.Conn)
+		reason, late     string // the request's record, and the reply to a late approve
+	}{
+		{"hang up", "please", "", hangUp, "approval_cancelled", `409 {"error":"approval_cancelled"}`},
+		{"hang up, no body", "", "", hangUp, "approval_cancelled", `409 {"error":"approval_cancelled"}`},
+		{"swept", "please", "G", func(e *env, _ net.Conn) { e.s.Sweep(time.Now().Add(2 * time.Minute)) }, "approval_denied", `404 {"error":"no such approval"}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.s.Broker.ApprovalTimeout = time.Minute // far longer than the test, so the request can't just time out
+			cr := e.create(t, "task_000000000000000000000000T1", "notes:admin")
+			conn, err := net.Dial("unix", cr.Socket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if _, err := fmt.Fprintf(conn, "DELETE /svc/notes/notes/1 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n\r\n%s", cr.Token, len(c.body), c.body); err != nil {
+				t.Fatal(err)
+			}
+			within := func(what string, done func() bool) {
+				t.Helper()
+				for deadline := time.Now().Add(5 * time.Second); !done(); time.Sleep(time.Millisecond) {
+					if time.Now().After(deadline) {
+						t.Fatal(what)
+					}
+				}
+			}
+			pending := func() []approval.Request {
+				var l []approval.Request
+				_, b := call(t, e.ctl, "GET", "/approvals", "", nil)
+				_ = json.Unmarshal(b, &l)
+				return l
+			}
+			var id string
+			within("the request never parked", func() bool {
+				if l := pending(); len(l) == 1 {
+					id = l[0].ID
+				}
+				return id != ""
+			})
+			if _, err := io.WriteString(conn, c.next); err != nil {
+				t.Fatal(err)
+			}
+			c.end(e, conn)
+			within("the request still waits", func() bool { return len(pending()) == 0 })
+			var rec audit.Record
+			within("no record of the request's end", func() bool {
+				b, _ := os.ReadFile(e.logPath)
+				for _, line := range bytes.SplitAfter(b, []byte("\n")) {
+					var r audit.Record // only whole lines: the broker may be writing one
+					if bytes.HasSuffix(line, []byte("\n")) && json.Unmarshal(line, &r) == nil && r.Type == "access" {
+						rec = r
+						return true
+					}
+				}
+				return false
+			})
+			if rec.Decision != "deny" || rec.Reason != c.reason {
+				t.Fatalf("record %+v", rec)
+			}
+			code, b := call(t, e.ctl, "POST", "/approvals/"+id+"/approve", "", DecideReq{Actor: "owner"})
+			if got := fmt.Sprintf("%d %s", code, bytes.TrimSpace(b)); got != c.late {
+				t.Fatalf("approve: %s", got)
+			}
+		})
+	}
+}
+
+// A task sends requests that need approval, each with a body that never ends. Each holds one of the task's places
+// while the broker reads its body, so the ones over approval.MaxPerTask get 429 approval_limit. None parks, and none
+// outlives the approval timeout: there the read ends, with 400 bad_body, and the task's places are free again.
+func TestStalledBodiesHoldPlaces(t *testing.T) {
+	e := newEnv(t)
+	const timeout, over = time.Second, 3
+	e.s.Broker.ApprovalTimeout = timeout
+	cr := e.create(t, "task_000000000000000000000000T1", "notes:admin")
+	start := time.Now()
+	replies := make(chan string, approval.MaxPerTask+over)
+	for range approval.MaxPerTask + over {
+		conn, err := net.Dial("unix", cr.Socket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		// The body is one byte short. Go's server reads what is left of a body before it answers, so even the refused
+		// requests get their answer only at the approval timeout.
+		if _, err := fmt.Fprintf(conn, "DELETE /svc/notes/notes/1 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nContent-Length: 2\r\n\r\nx", cr.Token); err != nil {
+			t.Fatal(err)
+		}
+		go func() {
+			_ = conn.SetReadDeadline(start.Add(timeout + time.Second)) // none may outlive the approval timeout
+			resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			if err != nil {
+				replies <- err.Error()
+				return
+			}
+			b, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			replies <- fmt.Sprintf("%d %s", resp.StatusCode, bytes.TrimSpace(b))
+		}()
+	}
+	got := map[string]int{}
+	for range approval.MaxPerTask + over {
+		got[<-replies]++
+	}
+	if len(got) != 2 || got[`429 {"error":"approval_limit"}`] != over || got[`400 {"error":"bad_body"}`] != approval.MaxPerTask {
+		t.Fatalf("replies %v", got)
+	}
+	for _, r := range e.records(t) {
+		if r.Type == "approval_wait" {
+			t.Errorf("a request parked before its body was read: %+v", r)
+		}
+	}
+	for range approval.MaxPerTask {
+		if _, err := e.s.Broker.Approvals.Reserve(cr.Task); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

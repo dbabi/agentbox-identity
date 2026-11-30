@@ -178,6 +178,10 @@ func (s *Server) ControlHandler() http.Handler {
 				fail(w, http.StatusNotFound, err.Error())
 				return
 			}
+			if errors.Is(err, approval.ErrTimeout) || errors.Is(err, approval.ErrCancelled) { // it stopped waiting first
+				fail(w, http.StatusConflict, err.Error())
+				return
+			}
 			if err != nil {
 				fail(w, http.StatusServiceUnavailable, err.Error())
 				return
@@ -239,7 +243,8 @@ func (s *Server) closeTask(id string) {
 	}
 }
 
-// Sweep closes the sockets of expired tasks. Their tokens already fail; this only tidies up.
+// Sweep closes the sockets of expired tasks, and denies their parked requests, as a revoke does. Their tokens already
+// fail; this only tidies up.
 func (s *Server) Sweep(now time.Time) {
 	for _, t := range s.Broker.Auth.Tasks() {
 		if now.After(t.Expires) {
@@ -247,6 +252,10 @@ func (s *Server) Sweep(now time.Time) {
 			_, open := s.socks[t.ID]
 			s.mu.Unlock()
 			if open {
+				// Closing a socket need not end a parked request: Go's server stops watching a connection once the
+				// agent sends the first byte of another request. An expired task never comes back, so the denial
+				// stays, with no Forget: a request of the task that parks later is denied too.
+				s.Broker.Approvals.DenyTask(t.ID)
 				s.closeTask(t.ID)
 				_ = s.Broker.Log.Write(audit.Event{Type: "task_expire", Task: t.ID})
 			}

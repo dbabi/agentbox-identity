@@ -378,6 +378,90 @@ func TestApprovalTimeout(t *testing.T) {
 	}
 }
 
+// A task can have approval.MaxPerTask requests waiting at once. One more is refused at once with 429 approval_limit,
+// and its record says so. Another task's request still parks.
+func TestApprovalLimit(t *testing.T) {
+	f := newFixture(t)
+	f.b.ApprovalTimeout = time.Minute // far longer than the test: none of its requests times out on a busy machine
+	const t1, t2 = "task_000000000000000000000000T1", "task_000000000000000000000000T2"
+	tok1, tok2 := f.task(t, t1, time.Minute, "notes:admin"), f.task(t, t2, time.Minute, "notes:admin")
+	done := make(chan result, approval.MaxPerTask+1)
+	park := func(bound, tok string) {
+		go func() { done <- f.do(t, bound, "DELETE", "/svc/notes/notes/1", tok) }()
+	}
+	parked := func(n int) {
+		t.Helper()
+		for deadline := time.Now().Add(5 * time.Second); len(f.b.Approvals.List()) != n; time.Sleep(time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%d requests parked, want %d", len(f.b.Approvals.List()), n)
+			}
+		}
+	}
+	for range approval.MaxPerTask {
+		park(t1, tok1)
+	}
+	parked(approval.MaxPerTask)
+	if r := f.do(t, t1, "DELETE", "/svc/notes/notes/1", tok1); r.code != http.StatusTooManyRequests || r.body["error"] != "approval_limit" {
+		t.Fatalf("one over the limit: %+v", r)
+	}
+	park(t2, tok2)
+	parked(approval.MaxPerTask + 1)
+	for _, a := range f.b.Approvals.List() {
+		if _, err := f.b.Approvals.Decide(a.ID, false, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range approval.MaxPerTask + 1 {
+		if r := <-done; r.code != http.StatusForbidden || r.body["error"] != "approval_denied" {
+			t.Errorf("a parked request: %+v", r)
+		}
+	}
+	var limited []audit.Record
+	for _, rec := range records(t, f.logPath) {
+		if rec.Reason == "approval_limit" {
+			limited = append(limited, rec)
+		}
+	}
+	if len(limited) != 1 || limited[0].Task != t1 || limited[0].Decision != "deny" || limited[0].Status != http.StatusTooManyRequests {
+		t.Fatalf("approval_limit records: %+v", limited)
+	}
+}
+
+// A request that needs approval is read in full before it parks. Once approved, the service gets its body. A body over
+// MaxBody is refused with 400 bad_body, and never parks.
+func TestApprovalReadsBodyFirst(t *testing.T) {
+	f := newFixture(t)
+	pol, err := policy.Load(strings.NewReader(`{"services":{"notes":"` + f.up.URL + `"},"rules":[
+		{"service":"notes","method":"POST","path":"/notes","scope":"notes:write","approve":true}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.b.Policy = pol
+	f.b.ApprovalTimeout = time.Minute
+	const task = "task_000000000000000000000000T1"
+	tok := f.task(t, task, time.Minute, "notes:write")
+	done := make(chan result, 1)
+	go func() { done <- f.do(t, task, "POST", "/svc/notes/notes", tok) }()
+	for deadline := time.Now().Add(5 * time.Second); len(f.b.Approvals.List()) == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the request never parked")
+		}
+	}
+	if _, err := f.b.Approvals.Decide(f.b.Approvals.List()[0].ID, true, nil); err != nil {
+		t.Fatal(err)
+	}
+	if r := <-done; r.code != http.StatusCreated || r.body["text"] != "hello" {
+		t.Fatalf("approved: %+v", r)
+	}
+	req := httptest.NewRequest("POST", "/svc/notes/notes", strings.NewReader(strings.Repeat("x", MaxBody+1)))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	w := httptest.NewRecorder()
+	f.b.Handler(task).ServeHTTP(w, req)
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), `"bad_body"`) || len(f.b.Approvals.List()) != 0 {
+		t.Fatalf("a body over MaxBody: %d %s, %d parked", w.Code, w.Body, len(f.b.Approvals.List()))
+	}
+}
+
 // The human approves, and each record of the request shows, the target the service gets: the escaped path and the
 // query. A decoded path would show an escaped '?' as the start of a query, and leave the real query out.
 func TestApprovalShowsForwardedTarget(t *testing.T) {

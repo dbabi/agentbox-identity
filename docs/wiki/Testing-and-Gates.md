@@ -27,6 +27,12 @@ control API and the stand-in service. Output: [results/checks.txt](../../results
 | A request that parks just after a revoke is denied at once and never listed, and `task_revoke` counts it | `TestRevokeRacingPark`, `TestParkAfterDenyTask`, `TestDecisionBeatsEndedContext` |
 | A revoke that waits for its task's requests holds up no create, and no revoke of another task | `TestRevokeHoldsUpNoOtherTask` |
 | Approval: approve, deny, timeout | `TestApproval`, `TestApprovalTimeout`, `TestApprovalOverControl` |
+| At most 10 requests of a task wait at once; one more gets 429 `approval_limit` | `TestApprovalLimit`, `TestReserveLimit` |
+| A request whose body is still on its way counts toward the 10, and gets 400 `bad_body` at the approval timeout | `TestStalledBodiesHoldPlaces` |
+| An approval id from before a restart matches no request after it | `TestIDsNotReusedAfterRestart` |
+| `approve` or `deny` after a timeout gets 409; an approval as the wait ends releases the request, or gets 409 | `TestApproveAfterTimeout`, `TestDecideAfterWaitEnded`, `TestDecisionRacesEndOfWait` |
+| A waiting request stops when its agent hangs up, and its record says `approval_cancelled`; when its task expires, the sweep denies it | `TestParkedRequestLeavesWithItsAgent` |
+| A request that needs approval is read before it waits: the service still gets its body, and one over 1 MiB gets 400 `bad_body` | `TestApprovalReadsBodyFirst` |
 | Path tricks refused: dot segments, `;` parameters such as `..;`, escaped slashes, escapes Go would not write | `TestDenials/traversal`, `TestDenials/encoded_slash`, `TestDenials/parameter_traversal`, `TestDenials/path_parameter`, `TestCleanPath` |
 | The `Authorization` scheme in any case, with one or more spaces after it | `TestBearerScheme` |
 | Audit names the task; chain detects edits | `TestDenials`, `TestTamperDetected`, `TestChainResumesAcrossOpens` |

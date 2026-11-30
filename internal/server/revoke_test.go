@@ -398,7 +398,9 @@ func TestRevokeRacingPark(t *testing.T) {
 						r.Header.Set("Authorization", "Bearer "+cr.Token)
 						w := httptest.NewRecorder()
 						h.ServeHTTP(w, r)
-						if w.Code != http.StatusForbidden && w.Code != http.StatusUnauthorized { // denied, or revoked
+						// Denied, revoked, or over the approval limit.
+						limited := w.Code == http.StatusTooManyRequests && strings.Contains(w.Body.String(), `"approval_limit"`)
+						if w.Code != http.StatusForbidden && w.Code != http.StatusUnauthorized && !limited {
 							bad.Add(1)
 						}
 					})
@@ -429,8 +431,9 @@ func TestRevokeRacingPark(t *testing.T) {
 			waits[r.Task]++
 		case r.Type == "task_revoke":
 			revokes[r.Task] = r.Reason
-		case r.Reason == approval.ErrTimeout.Error():
-			// Left parked after the revoke, a request would wait until the revoke cut it off, and say approval_timeout.
+		case r.Reason == approval.ErrCancelled.Error(), r.Reason == approval.ErrTimeout.Error():
+			// Left parked after the revoke, a request would wait until the revoke cut it off, and say
+			// approval_cancelled, or approval_timeout if its wait ran out first.
 			t.Errorf("record %d: a request of %s says %s", r.Seq, r.Task, r.Reason)
 		}
 	}

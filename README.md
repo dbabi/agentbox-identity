@@ -108,7 +108,9 @@ You need Go 1.26 on macOS or Linux. Everything listens on 127.0.0.1 or on Unix s
   request is refused. So are `task create`, `approve` and `deny`. `task revoke` still takes effect, and its reply says
   the record is missing. After a failed write the log takes no more records, so requests fail until the daemon
   restarts. At 64 MiB the file moves to a numbered segment, and the chain goes on in a new file.
-- **Control socket.** Create, list and revoke tasks; list, approve and deny parked requests. Mode 0600.
+- **Control socket.** Create, list and revoke tasks; list, approve and deny parked requests. Mode 0600. Approval ids
+  are random, so an id from before a restart matches no new request. Deciding on a request that timed out, or whose
+  agent hung up, returns 409.
 
 ## Architecture
 
@@ -138,6 +140,7 @@ goes to `/var/lib/agentbox-identity` instead, because every boot clears `/run`. 
 | A risky request | A rule can require a human's approval for each such request. |
 | Hiding an access | Every request is logged before it is forwarded; an edited or deleted line breaks the hash chain. |
 | A task floods its socket to fill the disk | Each task socket has a rate limit. A run of refused requests leaves one record. |
+| A task floods the approval list | At most 10 of its requests wait at once. One more gets 429 `approval_limit`. |
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 

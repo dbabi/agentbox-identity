@@ -5,10 +5,12 @@
 package broker
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -145,7 +147,7 @@ func (b *Broker) serve(w http.ResponseWriter, r *http.Request, bound string, lim
 		return
 	}
 	if rule.Approve {
-		if d := b.waitApproval(r.Context(), ev); d != nil {
+		if d := b.waitApproval(w, r, ev); d != nil {
 			fail(d)
 			return
 		}
@@ -199,7 +201,31 @@ func (b *Broker) serve(w http.ResponseWriter, r *http.Request, bound string, lim
 	cut = false
 }
 
-func (b *Broker) waitApproval(ctx context.Context, ev audit.Event) *denial {
+// waitApproval reads the request's body, then parks the request until a human decides. One deadline, ApprovalTimeout
+// away, ends both. The request holds one of its task's places from before the read until the wait ends.
+func (b *Broker) waitApproval(w http.ResponseWriter, r *http.Request, ev audit.Event) *denial {
+	deadline := time.Now().Add(b.ApprovalTimeout)
+	// Go's HTTP server notices that the agent has hung up only once the body is read to its end. So the body is read
+	// before the request parks, and a parked request whose agent leaves stops waiting. Every read of the body ends at
+	// the deadline, the server's too: before it answers a refused request, it reads what is left of the body. Without a
+	// body, the server watches for a hang-up from the start, and a deadline would end the request.
+	rc, hasBody := http.NewResponseController(w), r.Body != http.NoBody
+	if hasBody {
+		_ = rc.SetReadDeadline(deadline) // a test's ResponseRecorder has no connection
+	}
+	release, err := b.Approvals.Reserve(ev.Task)
+	if err != nil {
+		return deny(http.StatusTooManyRequests, err.Error()) // approval_limit
+	}
+	defer release()
+	if hasBody {
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, MaxBody))
+		if err != nil {
+			return deny(http.StatusBadRequest, "bad_body")
+		}
+		_ = rc.SetReadDeadline(time.Time{}) // the server reads on, to see a hang-up
+		r.Body = io.NopCloser(bytes.NewReader(body))
+	}
 	id, wait := b.Approvals.Park(approval.Request{Task: ev.Task, Service: ev.Service, Method: ev.Method, Path: ev.Path, Scope: ev.Scope})
 	wev := ev
 	wev.Type, wev.Approval = "approval_wait", id
@@ -207,14 +233,10 @@ func (b *Broker) waitApproval(ctx context.Context, ev audit.Event) *denial {
 		_, _ = b.Approvals.Decide(id, false, nil) // drop our own entry
 		return deny(http.StatusServiceUnavailable, "audit_unavailable")
 	}
-	ctx, cancel := context.WithTimeout(ctx, b.ApprovalTimeout)
+	ctx, cancel := context.WithDeadline(r.Context(), deadline)
 	defer cancel()
 	if err := wait(ctx); err != nil {
-		reason := approval.ErrDenied.Error()
-		if errors.Is(err, approval.ErrTimeout) {
-			reason = approval.ErrTimeout.Error()
-		}
-		return deny(http.StatusForbidden, reason)
+		return deny(http.StatusForbidden, err.Error()) // approval_denied, approval_timeout or approval_cancelled
 	}
 	return nil
 }

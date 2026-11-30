@@ -70,6 +70,26 @@ request of the task. It also denies one that parks later: a request can pass its
 and park just after it. The `task_revoke` record counts both. Rejected for v0: approving a rule for the rest of a
 task's life; easy to add later.
 
+A task can have at most 10 requests waiting. One more gets 429 `approval_limit` without waiting. A request takes its
+place before the broker reads its body, so one whose body is still on its way counts too. Without the cap, one task
+could bury the requests of other tasks in the list. It could also hold a connection and a body for each of its own.
+
+Each waiting request gets a random id. With a counter, ids would start again at each daemon start. An owner who
+approves an id seen before a restart would then release a request no one saw, perhaps another task's.
+
+A request stops waiting when its agent hangs up. Its record says `approval_cancelled`. Go's HTTP server notices a
+hang-up only once it has read the request body to its end. So the broker reads the body before the request waits. The
+approval timeout ends the read and the wait together. A body over 1 MiB, or one the broker can't read by then, gets 400
+`bad_body`. So a task's waiting requests hold at most 10 MiB of bodies, and none holds its place past the timeout.
+
+Go's server also stops watching once the agent sends the first byte of another request on the same connection. If that
+agent then hangs up, its request still waits, and an approval still forwards it. When a task expires, the sweep denies
+its waiting requests, as a revoke does. That does not depend on their connections.
+
+`approve` returns 200 only if the waiting request gets the approval. If the request stopped waiting first, because it
+timed out or was cancelled, `approve` returns 409 with that reason. So does `deny`. Neither writes a record. The daemon
+keeps the ids of the last 1,024 requests that stopped waiting. An older id gets 404, as an unknown one does.
+
 ## 8. Audit: hash-chained JSONL, fail closed
 
 Each line holds the SHA-256 of the previous line, so an edit, deletion, reordering or insertion breaks the chain

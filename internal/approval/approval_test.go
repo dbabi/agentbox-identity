@@ -122,3 +122,86 @@ func TestDecisionLoggedFirst(t *testing.T) {
 		t.Fatalf("wait: %v", err)
 	}
 }
+
+// One task can hold MaxPerTask places at once. Reserve refuses one more with ErrLimit. Another task still gets one, and
+// once the first task gives one back, it can take one again.
+func TestReserveLimit(t *testing.T) {
+	q := NewQueue()
+	var release func()
+	for i := range MaxPerTask {
+		r, err := q.Reserve("a")
+		if err != nil {
+			t.Fatalf("place %d: %v", i, err)
+		}
+		release = r
+	}
+	if _, err := q.Reserve("a"); !errors.Is(err, ErrLimit) {
+		t.Fatalf("over the limit: %v", err)
+	}
+	if _, err := q.Reserve("b"); err != nil {
+		t.Fatalf("another task: %v", err)
+	}
+	release()
+	if _, err := q.Reserve("a"); err != nil {
+		t.Fatalf("after one is given back: %v", err)
+	}
+}
+
+// The daemon makes a new queue at each start. An id the owner saw before a restart names nothing after it: approving
+// it fails, and the request that parked after the restart still waits.
+func TestIDsNotReusedAfterRestart(t *testing.T) {
+	before, _ := NewQueue().Park(Request{Task: "x"})
+	q := NewQueue()
+	id, _ := q.Park(Request{Task: "y"})
+	if _, err := q.Decide(before, true, nil); !errors.Is(err, ErrUnknown) {
+		t.Fatalf("approving %s from before the restart, with %s parked after it: %v", before, id, err)
+	}
+	if l := q.List(); len(l) != 1 || l[0].ID != id {
+		t.Fatalf("list %+v", l)
+	}
+}
+
+// A request that stops waiting before a decision leaves the queue. A decision then gets the reason, and nothing is
+// logged: approval_timeout when the wait's deadline passed, approval_cancelled when its context was cancelled, as when
+// the agent hangs up.
+func TestDecideAfterWaitEnded(t *testing.T) {
+	q := NewQueue()
+	timedOut, stop := context.WithTimeout(context.Background(), 0)
+	defer stop()
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for ctx, want := range map[context.Context]error{timedOut: ErrTimeout, cancelled: ErrCancelled} {
+		id, wait := q.Park(Request{Task: "a"})
+		if err := wait(ctx); !errors.Is(err, want) {
+			t.Fatalf("wait: %v, want %v", err, want)
+		}
+		logged := false
+		if _, err := q.Decide(id, true, func(Request) error { logged = true; return nil }); !errors.Is(err, want) || logged {
+			t.Fatalf("approve after the wait ended: %v, logged %v", err, logged)
+		}
+	}
+	if l := q.List(); len(l) != 0 {
+		t.Fatalf("left over: %+v", l)
+	}
+}
+
+// An approval and the end of a wait meet: the test holds the queue's lock while the wait sees that its deadline has
+// passed, then lets the two go at once. Either the approval wins and the request gets it, or the wait wins and Decide
+// says the request timed out. An approval that succeeds always releases the request.
+func TestDecisionRacesEndOfWait(t *testing.T) {
+	q := NewQueue()
+	ended, cancel := context.WithTimeout(context.Background(), 0)
+	defer cancel()
+	for range 50 {
+		id, wait := q.Park(Request{Task: "a"})
+		waited := make(chan error, 1)
+		q.mu.Lock()
+		go func() { waited <- wait(ended) }()
+		time.Sleep(time.Millisecond) // the wait has seen its deadline, and needs the lock
+		q.mu.Unlock()
+		_, err := q.Decide(id, true, nil)
+		if werr := <-waited; !(err == nil && werr == nil || errors.Is(err, ErrTimeout) && errors.Is(werr, ErrTimeout)) {
+			t.Fatalf("approve: %v; the request: %v", err, werr)
+		}
+	}
+}
