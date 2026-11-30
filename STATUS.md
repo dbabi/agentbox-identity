@@ -1,7 +1,7 @@
 # Status
 
 Updated 2026-11-30. v0 (option A) is done, and the project is now agentbox-identity: agentbox's task ids, socket
-layout, docs standard and mascot (DECISIONS.md, 12). Nothing is published; the repo is local only.
+layout, docs standard and mascot (DECISIONS.md, 12). The repo is public at https://github.com/dbabi/agentbox-identity.
 
 ## Works
 
