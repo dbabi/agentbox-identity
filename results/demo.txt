@@ -1,0 +1,99 @@
+
+## 1. Create task A with notes:read and notes:write, 5 min lifetime
+task A: task_01M8N3CWNXM3KFAWZPT2X65AAP
+socket: /tmp/agent-identity-demo-JCzn/t/task_01M8N3CWNXM3KFAWZPT2X65AAP/identity.sock
+token claims: {"iss":"http://127.0.0.1:18180","sub":"task:task_01M8N3CWNXM3KFAWZPT2X65AAP","aud":"agentbox-identity-broker","exp":1796004841,"nbf":1796004541,"iat":1796004541,"jti":"d693f2f45ba7b1dd33447d50bf58d857","task":"task_01M8N3CWNXM3KFAWZPT2X65AAP","scope":"notes:read notes:write"}
+
+## 2. The agent reaches the private service with its task identity
+$ env AGENTBOX_TASK_TOKEN=$TOKEN bin/agentbox-identity agent -socket /tmp/agent-identity-demo-JCzn/t/task_01M8N3CWNXM3KFAWZPT2X65AAP/identity.sock POST /svc/notes/notes first note
+201 {"id":1,"text":"first note","task":"task_01M8N3CWNXM3KFAWZPT2X65AAP"}
+PASS (want 201)
+$ env AGENTBOX_TASK_TOKEN=$TOKEN bin/agentbox-identity agent -socket /tmp/agent-identity-demo-JCzn/t/task_01M8N3CWNXM3KFAWZPT2X65AAP/identity.sock GET /svc/notes/notes
+200 {"notes":[{"id":1,"text":"first note","task":"task_01M8N3CWNXM3KFAWZPT2X65AAP"}],"task":"task_01M8N3CWNXM3KFAWZPT2X65AAP"}
+PASS (want 200)
+
+## 3. Without a token, or straight to the service with the task token, it fails
+$ bin/agentbox-identity agent -socket /tmp/agent-identity-demo-JCzn/t/task_01M8N3CWNXM3KFAWZPT2X65AAP/identity.sock GET /svc/notes/notes
+401 {"error":"no_token"}
+agentbox-identity: HTTP 401
+PASS (want 401)
+$ curl -H 'Authorization: Bearer $TOKEN' http://127.0.0.1:18182/notes
+{"error":"wrong_audience"}
+401
+PASS (want 401 wrong_audience)
+
+## 4. Out of scope fails: A has no notes:admin
+$ env AGENTBOX_TASK_TOKEN=$TOKEN bin/agentbox-identity agent -socket /tmp/agent-identity-demo-JCzn/t/task_01M8N3CWNXM3KFAWZPT2X65AAP/identity.sock DELETE /svc/notes/notes/1
+403 {"error":"out_of_scope"}
+agentbox-identity: HTTP 403
+PASS (want 403)
+
+## 5. A token past its lifetime fails (task B lives 1 s; by then its own socket is swept, so it is tried on A's socket, where expiry is checked before the socket binding)
+$ env AGENTBOX_TASK_TOKEN=$TOKEN bin/agentbox-identity agent -socket /tmp/agent-identity-demo-JCzn/t/task_01M8N3CX4VA97N3P2JD1NHG4CS/identity.sock GET /svc/notes/notes
+200 {"notes":[{"id":1,"text":"first note","task":"task_01M8N3CWNXM3KFAWZPT2X65AAP"}],"task":"task_01M8N3CX4VA97N3P2JD1NHG4CS"}
+PASS (want 200)
+$ env AGENTBOX_TASK_TOKEN=$TOKEN bin/agentbox-identity agent -socket /tmp/agent-identity-demo-JCzn/t/task_01M8N3CWNXM3KFAWZPT2X65AAP/identity.sock GET /svc/notes/notes
+401 {"error":"expired"}
+agentbox-identity: HTTP 401
+PASS (want 401)
+
+## 6. A token on another task's socket fails
+$ env AGENTBOX_TASK_TOKEN=$TOKEN bin/agentbox-identity agent -socket /tmp/agent-identity-demo-JCzn/t/task_01M8N3CZGA1YHGR3NG0SEACS3A/identity.sock GET /svc/notes/notes
+403 {"error":"wrong_socket"}
+agentbox-identity: HTTP 403
+PASS (want 403)
+
+## 7. A human approves one DELETE and denies the next
+pending: a1
+$ env AGENTBOX_TASK_TOKEN=$TOKEN bin/agentbox-identity agent -socket /tmp/agent-identity-demo-JCzn/t/task_01M8N3CZGA1YHGR3NG0SEACS3A/identity.sock DELETE /svc/notes/notes/1
+200 {"deleted":1,"task":"task_01M8N3CZGA1YHGR3NG0SEACS3A"}
+PASS (want 200)
+pending: a2
+$ env AGENTBOX_TASK_TOKEN=$TOKEN bin/agentbox-identity agent -socket /tmp/agent-identity-demo-JCzn/t/task_01M8N3CZGA1YHGR3NG0SEACS3A/identity.sock DELETE /svc/notes/notes/2
+403 {"error":"approval_denied"}
+agentbox-identity: HTTP 403
+PASS (want 403)
+
+## 8. Revoke works, at once
+{"revoked":"task_01M8N3CWNXM3KFAWZPT2X65AAP"}
+
+$ agentbox-identity agent -socket /tmp/agent-identity-demo-JCzn/t/task_01M8N3CWNXM3KFAWZPT2X65AAP/identity.sock GET /svc/notes/notes
+agentbox-identity: Get "http://broker/svc/notes/notes": dial unix /tmp/agent-identity-demo-JCzn/t/task_01M8N3CWNXM3KFAWZPT2X65AAP/identity.sock: connect: no such file or directory
+PASS (socket gone)
+$ env AGENTBOX_TASK_TOKEN=$TOKEN bin/agentbox-identity agent -socket /tmp/agent-identity-demo-JCzn/t/task_01M8N3CZGA1YHGR3NG0SEACS3A/identity.sock GET /svc/notes/notes
+401 {"error":"revoked"}
+agentbox-identity: HTTP 401
+PASS (want 401)
+
+## 9. The audit log names the task in every record, and its chain verifies
+ok: 23 records, chain intact
+records: 23, naming a task: 23
+PASS
+
+audit log:
+{"seq":1,"prev":"0000000000000000000000000000000000000000000000000000000000000000","ts":"2026-11-30T02:09:01.119Z","type":"task_create","task":"task_01M8N3CWNXM3KFAWZPT2X65AAP","jti":"d693f2f45ba7b1dd33447d50bf58d857","scope":"notes:read notes:write","actor":"demo-owner"}
+{"seq":2,"prev":"914176510f6470d42bdd59382f3dc506917228de50eba17aa264d510c6ce25cb","ts":"2026-11-30T02:09:01.289Z","type":"access","task":"task_01M8N3CWNXM3KFAWZPT2X65AAP","jti":"d693f2f45ba7b1dd33447d50bf58d857","decision":"allow","service":"notes","method":"POST","path":"/notes","scope":"notes:write","socket":"task_01M8N3CWNXM3KFAWZPT2X65AAP"}
+{"seq":3,"prev":"972f444d2c6423c8605a4a731c5e1525d17b66a36bbc7ab84594957281b36930","ts":"2026-11-30T02:09:01.291Z","type":"access_done","task":"task_01M8N3CWNXM3KFAWZPT2X65AAP","jti":"d693f2f45ba7b1dd33447d50bf58d857","service":"notes","method":"POST","path":"/notes","status":201,"socket":"task_01M8N3CWNXM3KFAWZPT2X65AAP","dur_us":1606}
+{"seq":4,"prev":"0b4897f5c94c1eed9a22a223a192eb48e7e02be7280db794712391cb53c17c47","ts":"2026-11-30T02:09:01.358Z","type":"access","task":"task_01M8N3CWNXM3KFAWZPT2X65AAP","jti":"d693f2f45ba7b1dd33447d50bf58d857","decision":"allow","service":"notes","method":"GET","path":"/notes","scope":"notes:read","socket":"task_01M8N3CWNXM3KFAWZPT2X65AAP"}
+{"seq":5,"prev":"bc4d200bd4562935b6dc857de3aee1d38e8d569f3fc09aa3f7723af4ad9c4819","ts":"2026-11-30T02:09:01.358Z","type":"access_done","task":"task_01M8N3CWNXM3KFAWZPT2X65AAP","jti":"d693f2f45ba7b1dd33447d50bf58d857","service":"notes","method":"GET","path":"/notes","status":200,"socket":"task_01M8N3CWNXM3KFAWZPT2X65AAP","dur_us":609}
+{"seq":6,"prev":"ea38174c7ccb4297f52e5bae3faa7ec11049c51c3f9d329e031a4a8c3410567c","ts":"2026-11-30T02:09:01.415Z","type":"access","task":"task_01M8N3CWNXM3KFAWZPT2X65AAP","decision":"deny","reason":"no_token","method":"GET","path":"/svc/notes/notes","status":401,"socket":"task_01M8N3CWNXM3KFAWZPT2X65AAP","dur_us":7}
+{"seq":7,"prev":"bf47f9579b7ccc1f8461316f67fbe38c8aa0f1af808a23fb3b1ac47de92c7167","ts":"2026-11-30T02:09:01.547Z","type":"access","task":"task_01M8N3CWNXM3KFAWZPT2X65AAP","jti":"d693f2f45ba7b1dd33447d50bf58d857","decision":"deny","reason":"out_of_scope","service":"notes","method":"DELETE","path":"/notes/1","scope":"notes:admin","status":403,"socket":"task_01M8N3CWNXM3KFAWZPT2X65AAP","dur_us":73}
+{"seq":8,"prev":"8cf29ff6d59366c90ecddf854e015cb1c75447b9faf2b54f4e9341e7c760c52c","ts":"2026-11-30T02:09:01.599Z","type":"task_create","task":"task_01M8N3CX4VA97N3P2JD1NHG4CS","jti":"e4800ab1a08b0b9b3d6d85b6c7c1e28a","scope":"notes:read","actor":"demo-owner"}
+{"seq":9,"prev":"8b139c09b903d3a98fb05dfa32f057b5442c0f95fe48f2f4527ddcf6adb9e44b","ts":"2026-11-30T02:09:01.724Z","type":"access","task":"task_01M8N3CX4VA97N3P2JD1NHG4CS","jti":"e4800ab1a08b0b9b3d6d85b6c7c1e28a","decision":"allow","service":"notes","method":"GET","path":"/notes","scope":"notes:read","socket":"task_01M8N3CX4VA97N3P2JD1NHG4CS"}
+{"seq":10,"prev":"72de0bca4686d7c8c9ed9de0231ef569f69b4d25a89c8cc657200551e3893372","ts":"2026-11-30T02:09:01.724Z","type":"access_done","task":"task_01M8N3CX4VA97N3P2JD1NHG4CS","jti":"e4800ab1a08b0b9b3d6d85b6c7c1e28a","service":"notes","method":"GET","path":"/notes","status":200,"socket":"task_01M8N3CX4VA97N3P2JD1NHG4CS","dur_us":585}
+{"seq":11,"prev":"d7375476014e8d5c331a13eaeb03d1cbea2fd0de51e3ed4c6d34a18172499341","ts":"2026-11-30T02:09:02.949Z","type":"task_expire","task":"task_01M8N3CX4VA97N3P2JD1NHG4CS"}
+{"seq":12,"prev":"f0c93953d325b367d186700477107d07cc09bd9cbfd630a05fb7148ea1c734ad","ts":"2026-11-30T02:09:03.992Z","type":"access","task":"task_01M8N3CWNXM3KFAWZPT2X65AAP","decision":"deny","reason":"expired","method":"GET","path":"/svc/notes/notes","status":401,"socket":"task_01M8N3CWNXM3KFAWZPT2X65AAP","dur_us":86}
+{"seq":13,"prev":"a7e19c9d1cc06a6aa1edf5eb17c7c24638c5081ccf232b64957a04ec39662d4c","ts":"2026-11-30T02:09:04.011Z","type":"task_create","task":"task_01M8N3CZGA1YHGR3NG0SEACS3A","jti":"d27047f2cf38cf57c78cde125c51fc8f","scope":"notes:admin notes:read","actor":"demo-owner"}
+{"seq":14,"prev":"1e377a33890ff3b774effbc540153a31d469d17676569ef38f80765921a770ee","ts":"2026-11-30T02:09:04.042Z","type":"access","task":"task_01M8N3CWNXM3KFAWZPT2X65AAP","jti":"d693f2f45ba7b1dd33447d50bf58d857","decision":"deny","reason":"wrong_socket","method":"GET","path":"/svc/notes/notes","status":403,"socket":"task_01M8N3CZGA1YHGR3NG0SEACS3A","dur_us":60}
+{"seq":15,"prev":"00c1cc8eb391ce1bd6f7ff87456c979d27d162f97668ecd758481858267ad040","ts":"2026-11-30T02:09:04.071Z","type":"approval_wait","task":"task_01M8N3CZGA1YHGR3NG0SEACS3A","jti":"d27047f2cf38cf57c78cde125c51fc8f","service":"notes","method":"DELETE","path":"/notes/1","scope":"notes:admin","socket":"task_01M8N3CZGA1YHGR3NG0SEACS3A","approval":"a1"}
+{"seq":16,"prev":"4e51da09d896b7d951488ba4965539e19111ba47878e1b6fc8e8a3af80a0946d","ts":"2026-11-30T02:09:04.592Z","type":"approval_decide","task":"task_01M8N3CZGA1YHGR3NG0SEACS3A","decision":"allow","service":"notes","method":"DELETE","path":"/notes/1","scope":"notes:admin","actor":"demo-owner","approval":"a1"}
+{"seq":17,"prev":"5865a33905e5ac98de8a57dbe92b4d623368c432ad615bd682686db2038d6ef3","ts":"2026-11-30T02:09:04.592Z","type":"access","task":"task_01M8N3CZGA1YHGR3NG0SEACS3A","jti":"d27047f2cf38cf57c78cde125c51fc8f","decision":"allow","service":"notes","method":"DELETE","path":"/notes/1","scope":"notes:admin","socket":"task_01M8N3CZGA1YHGR3NG0SEACS3A"}
+{"seq":18,"prev":"76ad107e6a9884ef228d195dc1210785b99023d8f2cca65d31bd82643dfb2135","ts":"2026-11-30T02:09:04.593Z","type":"access_done","task":"task_01M8N3CZGA1YHGR3NG0SEACS3A","jti":"d27047f2cf38cf57c78cde125c51fc8f","service":"notes","method":"DELETE","path":"/notes/1","status":200,"socket":"task_01M8N3CZGA1YHGR3NG0SEACS3A","dur_us":522338}
+{"seq":19,"prev":"78cf1012728c086de78ea8edd621e1e98f0a89eb9d98580c4c3ae55e0bc309d4","ts":"2026-11-30T02:09:04.622Z","type":"approval_wait","task":"task_01M8N3CZGA1YHGR3NG0SEACS3A","jti":"d27047f2cf38cf57c78cde125c51fc8f","service":"notes","method":"DELETE","path":"/notes/2","scope":"notes:admin","socket":"task_01M8N3CZGA1YHGR3NG0SEACS3A","approval":"a2"}
+{"seq":20,"prev":"743d343a91d11dcf74b29d2c769b896cb6c8f183c6cce7bad213a78a87a8bb30","ts":"2026-11-30T02:09:05.136Z","type":"approval_decide","task":"task_01M8N3CZGA1YHGR3NG0SEACS3A","decision":"deny","service":"notes","method":"DELETE","path":"/notes/2","scope":"notes:admin","actor":"demo-owner","approval":"a2"}
+{"seq":21,"prev":"997e67dbd552084edc02100e0534fd9ed2ae92486b82cc0af3ffd0034f52c96f","ts":"2026-11-30T02:09:05.136Z","type":"access","task":"task_01M8N3CZGA1YHGR3NG0SEACS3A","jti":"d27047f2cf38cf57c78cde125c51fc8f","decision":"deny","reason":"approval_denied","service":"notes","method":"DELETE","path":"/notes/2","scope":"notes:admin","status":403,"socket":"task_01M8N3CZGA1YHGR3NG0SEACS3A","dur_us":514242}
+{"seq":22,"prev":"7c468963fb4d7559fb046950f81fb06dbb9956a014e391c162850c2f727c209d","ts":"2026-11-30T02:09:05.153Z","type":"task_revoke","task":"task_01M8N3CWNXM3KFAWZPT2X65AAP","reason":"denied 0 pending","actor":"demo-owner"}
+{"seq":23,"prev":"16d66f412b11d5c308d2a550338cb6afa4d78832984ae85deb25e003a0410710","ts":"2026-11-30T02:09:05.179Z","type":"access","task":"task_01M8N3CWNXM3KFAWZPT2X65AAP","jti":"d693f2f45ba7b1dd33447d50bf58d857","decision":"deny","reason":"revoked","method":"GET","path":"/svc/notes/notes","status":401,"socket":"task_01M8N3CZGA1YHGR3NG0SEACS3A","dur_us":59}
+
+## ALL PASS
+scripts/demo.sh: line 12: 79769 Terminated: 15          $AID upstream 2> "$DIR/upstream.log"

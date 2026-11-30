@@ -1,0 +1,8 @@
+{
+  "services": {"notes": "http://127.0.0.1:18182"},
+  "rules": [
+    {"service": "notes", "method": "GET",    "path": "/notes", "scope": "notes:read"},
+    {"service": "notes", "method": "POST",   "path": "/notes", "scope": "notes:write"},
+    {"service": "notes", "method": "DELETE", "path": "/notes", "scope": "notes:admin", "approve": true}
+  ]
+}

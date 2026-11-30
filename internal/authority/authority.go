@@ -1,0 +1,210 @@
+// Package authority is the local OIDC issuer and the task registry. It mints one token per task (audience: the
+// broker) and, per request, a short access token for one service (audience: that service). Its signing key is made at
+// start and never written to disk, so a restart invalidates every token: there is no long-lived secret to steal.
+package authority
+
+import (
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/dbabi/agentbox-identity/internal/ids"
+	"github.com/dbabi/agentbox-identity/internal/jwt"
+	"github.com/dbabi/agentbox-identity/internal/policy"
+)
+
+// BrokerAudience is the aud of task tokens. Only the broker accepts them; no service does.
+const BrokerAudience = "agentbox-identity-broker"
+
+// ServiceAudience is the aud of access tokens for a service.
+func ServiceAudience(service string) string { return "svc:" + service }
+
+// Limits on lifetimes.
+const (
+	MinTaskTTL = time.Second
+	MaxTaskTTL = time.Hour
+	AccessTTL  = 30 * time.Second
+	Leeway     = time.Second
+)
+
+// Task is one registered task.
+type Task struct {
+	ID      string    `json:"id"`
+	Scopes  []string  `json:"scopes"`
+	Jti     string    `json:"jti"`
+	Created time.Time `json:"created"`
+	Expires time.Time `json:"expires"`
+	Revoked bool      `json:"revoked"`
+}
+
+// Authority holds the key and the tasks.
+type Authority struct {
+	Issuer string
+	Now    func() time.Time
+
+	signer *jwt.Signer
+	mu     sync.Mutex
+	tasks  map[string]*Task
+}
+
+// New makes an authority with a fresh key. issuer is the URL published in tokens and discovery.
+func New(issuer string) (*Authority, error) {
+	s, err := jwt.NewSigner()
+	if err != nil {
+		return nil, err
+	}
+	return &Authority{Issuer: issuer, Now: time.Now, signer: s, tasks: map[string]*Task{}}, nil
+}
+
+// KeySet is the public verification key set.
+func (a *Authority) KeySet() jwt.KeySet { return a.signer.KeySet() }
+
+// ValidTaskID reports whether id is an agentbox task id ("task_" and a ULID).
+func ValidTaskID(id string) bool { return ids.ValidTask(id) }
+
+// Errors from task operations.
+var (
+	ErrTaskID     = errors.New("bad task id")
+	ErrTaskExists = errors.New("task exists")
+	ErrNoTask     = errors.New("no_such_task")
+	ErrRevoked    = errors.New("revoked")
+	ErrSuperseded = errors.New("superseded_token")
+)
+
+func newJti() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// CreateTask registers a task and mints its token. A task id is never reused, even after revoke, so an old token can
+// never come back to life under a new grant.
+func (a *Authority) CreateTask(id string, scopes []string, ttl time.Duration) (string, Task, error) {
+	if !ValidTaskID(id) {
+		return "", Task{}, ErrTaskID
+	}
+	if ttl < MinTaskTTL || ttl > MaxTaskTTL {
+		return "", Task{}, fmt.Errorf("ttl must be in [%v, %v]", MinTaskTTL, MaxTaskTTL)
+	}
+	seen := map[string]bool{}
+	var clean []string
+	for _, s := range scopes {
+		if !policy.ValidScope(s) {
+			return "", Task{}, fmt.Errorf("bad scope %q", s)
+		}
+		if !seen[s] {
+			seen[s] = true
+			clean = append(clean, s)
+		}
+	}
+	sort.Strings(clean)
+	now := a.Now()
+	t := &Task{ID: id, Scopes: clean, Jti: newJti(), Created: now, Expires: now.Add(ttl)}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, ok := a.tasks[id]; ok {
+		return "", Task{}, ErrTaskExists
+	}
+	tok, err := a.signer.Sign(jwt.Claims{
+		Iss: a.Issuer, Sub: "task:" + id, Aud: BrokerAudience, Iat: now.Unix(), Nbf: now.Unix(),
+		Exp: t.Expires.Unix(), Jti: t.Jti, Task: id, Scope: strings.Join(clean, " "),
+	})
+	if err != nil {
+		return "", Task{}, err
+	}
+	a.tasks[id] = t
+	return tok, *t, nil
+}
+
+// Revoke marks a task revoked. Its token fails at the broker from the next check on.
+func (a *Authority) Revoke(id string) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	t, ok := a.tasks[id]
+	if !ok {
+		return ErrNoTask
+	}
+	t.Revoked = true
+	return nil
+}
+
+// Tasks lists tasks, by id.
+func (a *Authority) Tasks() []Task {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make([]Task, 0, len(a.tasks))
+	for _, t := range a.tasks {
+		out = append(out, *t)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// Authenticate verifies a task token and checks the task is live. The returned claims are safe to act on.
+func (a *Authority) Authenticate(tok string) (jwt.Claims, error) {
+	c, err := jwt.Verify(tok, a.signer.KeySet(), jwt.Expect{Iss: a.Issuer, Aud: BrokerAudience, Now: a.Now(), Leeway: Leeway})
+	if err != nil {
+		return c, err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	t, ok := a.tasks[c.Task]
+	switch {
+	case !ok:
+		return c, ErrNoTask
+	case t.Revoked:
+		return c, ErrRevoked
+	case t.Jti != c.Jti:
+		return c, ErrSuperseded
+	}
+	return c, nil
+}
+
+// MintAccess exchanges a verified task token for an access token to one service with one scope (RFC 8693 style: the
+// broker is the actor). It never outlives the task token.
+func (a *Authority) MintAccess(task jwt.Claims, service, scope string) (string, error) {
+	if !task.HasScope(scope) {
+		return "", errors.New("scope not held")
+	}
+	now := a.Now()
+	exp := now.Add(AccessTTL).Unix()
+	if exp > task.Exp {
+		exp = task.Exp
+	}
+	return a.signer.Sign(jwt.Claims{
+		Iss: a.Issuer, Sub: task.Sub, Aud: ServiceAudience(service), Iat: now.Unix(), Nbf: now.Unix(), Exp: exp,
+		Jti: newJti(), Task: task.Task, Scope: scope, Act: &jwt.Actor{Sub: BrokerAudience},
+	})
+}
+
+// DiscoveryHandler serves /.well-known/openid-configuration and /jwks.json, so services verify tokens with standard
+// OIDC tooling.
+func (a *Authority) DiscoveryHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{
+			"issuer":                                a.Issuer,
+			"jwks_uri":                              a.Issuer + "/jwks.json",
+			"id_token_signing_alg_values_supported": []string{"EdDSA"},
+			"subject_types_supported":               []string{"public"},
+			"response_types_supported":              []string{"id_token"},
+			"grant_types_supported":                 []string{"urn:ietf:params:oauth:grant-type:token-exchange"},
+		})
+	})
+	mux.HandleFunc("GET /jwks.json", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, a.signer.KeySet().JWKS())
+	})
+	return mux
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(v)
+}

@@ -1,0 +1,6 @@
+# 2026-11-30T01:49:20Z, VM agent-identity-sandbox (4 vCPU, 4 GiB, nested in macOS vz); host load: load averages: 43.95 62.25 64.67
+$ sudo sandbox/startup.sh 30 crun runc runsc-systrap runsc-kvm   # podman run --rm --network=none --rootfs R /bin/true
+crun           n=30  p50=103 ms  p90=135 ms  max=209 ms
+runc           n=30  p50=229 ms  p90=378 ms  max=482 ms
+runsc-systrap  n=30  p50=125 ms  p90=166 ms  max=211 ms
+# runsc-kvm: no line. The VM died during this loop; see results/kvm-nested-crash.txt.

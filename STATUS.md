@@ -1,0 +1,57 @@
+# Status
+
+Updated 2026-11-30. v0 (option A) is done, and the project is now agentbox-identity: agentbox's task ids, socket
+layout, docs standard and mascot (DECISIONS.md, 12). Nothing is published; the repo is local only.
+
+## Works
+
+Every item below has a test, and the demo runs them all against the real binary ([results/demo.txt](results/demo.txt),
+13 of 13 checks pass).
+
+| Done-when item | Test | Demo step |
+|---|---|---|
+| A sample agent reaches a private service only with its task identity | `TestAllowWithTaskIdentity`, `TestTaskTokenUselessAtService`, `TestEndToEnd` | 2, 3 |
+| A token past its lifetime fails | `TestDenials/expired`, `TestExpiryAndRevoke` | 5 |
+| A token out of scope fails | `TestDenials/out_of_scope`, `TestMintAccess`, upstream `TestScopeAndAudience` | 4 |
+| Revoke works, including open connections and parked approvals | `TestRevoke`, `TestEndToEnd`, `TestApproval` | 8 |
+| The audit log names the task | `TestAllowWithTaskIdentity`, `TestDenials`, `TestApprovalOverControl` | 9 |
+| A human approves or denies a request | `TestApproval`, `TestApprovalOverControl`, `TestApprovedButRevokedMeanwhile` | 7 |
+
+Also: socket binding (`wrong_socket`), path traversal refusal, fail closed when the audit log can't be written, tamper
+detection in the audit chain, a JWT fuzz target.
+
+Checks at the last commit: gofmt, `go vet`, `go test -race`, shellcheck, 60 s fuzz ([results/checks.txt](results/checks.txt)).
+Latency: [results/latency.txt](results/latency.txt). Summary: [docs/wiki/Testing-and-Gates.md](docs/wiki/Testing-and-Gates.md).
+Art: `python3 -I art/build.py` (banner, social preview, badge pose).
+
+## Sandbox run (done)
+
+`sandbox/gate.sh` passes under crun, runc, gVisor systrap and gVisor KVM, plus a host-network control
+([results/sandbox.txt](results/sandbox.txt)). Container start p50: crun 103 ms, runc 229 ms, gVisor systrap 125 ms
+([results/startup.txt](results/startup.txt)).
+
+**Found:** nested KVM works in a Lima vz VM (`/dev/kvm` is there; single gVisor KVM runs pass), but about 10 gVisor
+KVM-platform starts in a row kill the whole VM (VZ error state). It happened twice, the second time on a fresh boot
+([results/kvm-nested-crash.txt](results/kvm-nested-crash.txt)). I stopped after two crashes.
+
+The VM `agent-identity-sandbox` is stopped, and its 12 GiB disk is kept for option B. Delete it with
+`limactl delete agent-identity-sandbox` when it is no longer needed.
+
+## Next
+
+1. Option B: per-task tsnet nodes against a local Headscale, ACL tags per task, same task registry and audit log.
+   About a day.
+2. Socket ownership per agent (agentbox's `ag-<agent>` group, mode 0660), so the agent can run as non-root in its
+   container. About 1 hour.
+3. Tie into agentbox approvals (milestone 6): rootd creates the task when it starts a container and mounts the socket.
+4. Approve a rule for a task's whole life, not just one request.
+
+## KVM runs for the x86 PC
+
+- The gVisor KVM start loop (`sandbox/startup.sh 30 runsc-kvm`) on bare-metal KVM: is the crash macOS's or gVisor's?
+- Firecracker and Kata with the task socket passed in over vsock.
+
+## Blocked / needs a person
+
+- The GitHub social preview can't be set through the API: upload `art/social-preview.png` in the repo's Settings.
+- The KVM runs listed above need an x86 machine with real KVM.

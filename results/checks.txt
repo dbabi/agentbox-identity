@@ -1,0 +1,23 @@
+# 2026-11-30T01:42:01Z
+$ gofmt -l .
+$ go vet ./...
+ok
+$ go test -race -count=1 ./...
+ok  	github.com/dbabi/agentbox-identity/cmd/agentbox-identity	1.204s
+ok  	github.com/dbabi/agentbox-identity/internal/approval	1.510s
+ok  	github.com/dbabi/agentbox-identity/internal/audit	1.374s
+ok  	github.com/dbabi/agentbox-identity/internal/authority	1.657s
+ok  	github.com/dbabi/agentbox-identity/internal/broker	2.330s
+ok  	github.com/dbabi/agentbox-identity/internal/ids	1.765s
+ok  	github.com/dbabi/agentbox-identity/internal/jwt	1.930s
+ok  	github.com/dbabi/agentbox-identity/internal/policy	2.046s
+ok  	github.com/dbabi/agentbox-identity/internal/server	2.775s
+ok  	github.com/dbabi/agentbox-identity/internal/upstream	2.644s
+$ shellcheck scripts/*.sh hack/*.sh
+ok
+$ python3 -I art/build.py
+ok: snib-badge 512, banner 1280x320, social-preview 1280x640, review.png; all pixel-exact
+$ go test -run XXX -fuzz FuzzVerify -fuzztime 60s ./internal/jwt/
+fuzz: elapsed: 1m1s, execs: 13134705 (0/sec), new interesting: 208 (total: 210)
+PASS
+ok  	github.com/dbabi/agentbox-identity/internal/jwt	61.551s

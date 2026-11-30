@@ -1,0 +1,159 @@
+package jwt
+
+import (
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+)
+
+var t0 = time.Unix(1_800_000_000, 0)
+
+func claims() Claims {
+	return Claims{Iss: "iss", Sub: "task:t1", Aud: "aud", Iat: t0.Unix(), Nbf: t0.Unix(), Exp: t0.Add(time.Minute).Unix(), Jti: "j1", Task: "t1", Scope: "a:read b:write"}
+}
+
+func expect(now time.Time) Expect {
+	return Expect{Iss: "iss", Aud: "aud", Now: now, Leeway: 2 * time.Second}
+}
+
+func mustSigner(t *testing.T) *Signer {
+	t.Helper()
+	s, err := NewSigner()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func TestRoundTrip(t *testing.T) {
+	s := mustSigner(t)
+	tok, err := s.Sign(claims())
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := Verify(tok, s.KeySet(), expect(t0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c != claims() || !c.HasScope("b:write") || c.HasScope("b") {
+		t.Fatalf("got %+v", c)
+	}
+}
+
+func TestRejects(t *testing.T) {
+	s := mustSigner(t)
+	other := mustSigner(t)
+	good, _ := s.Sign(claims())
+	parts := strings.Split(good, ".")
+	enc := func(v any) string { b, _ := json.Marshal(v); return b64.EncodeToString(b) }
+	resign := func(h, p string) string {
+		in := h + "." + p
+		return in + "." + b64.EncodeToString(ed25519.Sign(s.key, []byte(in)))
+	}
+	mod := func(f func(*Claims)) string { c := claims(); f(&c); tok, _ := s.Sign(c); return tok }
+	foreign, _ := other.Sign(claims())
+	// Same kid, other key: the signature check must catch it, not the kid lookup.
+	other.kid = s.kid
+	forged, _ := other.Sign(claims())
+
+	cases := []struct {
+		name string
+		tok  string
+		now  time.Time
+		want error
+	}{
+		{"empty", "", t0, ErrMalformed},
+		{"two parts", parts[0] + "." + parts[1], t0, ErrMalformed},
+		{"too long", strings.Repeat("a", MaxLen+1), t0, ErrMalformed},
+		{"alg none", enc(map[string]string{"alg": "none", "typ": "JWT", "kid": s.kid}) + "." + parts[1] + ".", t0, ErrAlg},
+		{"alg HS256", enc(map[string]string{"alg": "HS256", "typ": "JWT", "kid": s.kid}) + "." + parts[1] + "." + parts[2], t0, ErrAlg},
+		{"extra header field", resign(enc(map[string]string{"alg": "EdDSA", "typ": "JWT", "kid": s.kid, "jku": "x"}), parts[1]), t0, ErrMalformed},
+		{"unknown kid", foreign, t0, ErrKid},
+		{"forged same kid", forged, t0, ErrSig},
+		{"tampered payload", parts[0] + "." + enc(map[string]any{"iss": "iss"}) + "." + parts[2], t0, ErrSig},
+		{"unknown claim", resign(parts[0], enc(map[string]any{"iss": "iss", "sub": "s", "aud": "aud", "exp": t0.Unix() + 60, "jti": "j", "task": "t", "admin": true})), t0, ErrMalformed},
+		{"array aud", resign(parts[0], enc(map[string]any{"iss": "iss", "sub": "s", "aud": []string{"aud"}, "exp": t0.Unix() + 60, "jti": "j", "task": "t"})), t0, ErrMalformed},
+		{"trailing json", resign(parts[0], b64.EncodeToString([]byte(`{"iss":"iss"} {}`))), t0, ErrMalformed},
+		{"no jti", mod(func(c *Claims) { c.Jti = "" }), t0, ErrClaims},
+		{"no task", mod(func(c *Claims) { c.Task = "" }), t0, ErrClaims},
+		{"wrong iss", mod(func(c *Claims) { c.Iss = "evil" }), t0, ErrIss},
+		{"wrong aud", mod(func(c *Claims) { c.Aud = "svc" }), t0, ErrAud},
+		{"expired", good, t0.Add(time.Minute + 2*time.Second), ErrExpired},
+		{"not yet", good, t0.Add(-3 * time.Second), ErrNotYet},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := Verify(tc.tok, s.KeySet(), expect(tc.now)); !errors.Is(err, tc.want) {
+				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestLeewayEdges(t *testing.T) {
+	s := mustSigner(t)
+	tok, _ := s.Sign(claims())
+	// exp is t0+60; with 2 s leeway the last good second is t0+61.
+	if _, err := Verify(tok, s.KeySet(), expect(t0.Add(61*time.Second))); err != nil {
+		t.Fatalf("inside leeway: %v", err)
+	}
+	if _, err := Verify(tok, s.KeySet(), expect(t0.Add(-2*time.Second))); err != nil {
+		t.Fatalf("nbf inside leeway: %v", err)
+	}
+}
+
+func TestJWKSRoundTrip(t *testing.T) {
+	s := mustSigner(t)
+	b, err := json.Marshal(s.KeySet().JWKS())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ks, err := ParseJWKS(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok, _ := s.Sign(claims())
+	if _, err := Verify(tok, ks, expect(t0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ParseJWKS([]byte(`{"keys":[{"kty":"RSA","kid":"r"}]}`)); err == nil {
+		t.Fatal("RSA-only set accepted")
+	}
+	if _, err := ParseJWKS([]byte(`{"keys":[{"kty":"OKP","crv":"Ed25519","kid":"k","x":"AAAA"}]}`)); err == nil {
+		t.Fatal("short key accepted")
+	}
+}
+
+func FuzzVerify(f *testing.F) {
+	s, _ := NewSigner()
+	tok, _ := s.Sign(claims())
+	f.Add(tok)
+	f.Add("a.b.c")
+	f.Fuzz(func(t *testing.T, in string) {
+		c, err := Verify(in, s.KeySet(), expect(t0))
+		if err == nil && in != tok {
+			t.Fatalf("accepted a token we did not sign: %q %+v", in, c)
+		}
+	})
+}
+
+func BenchmarkSign(b *testing.B) {
+	s, _ := NewSigner()
+	for b.Loop() {
+		_, _ = s.Sign(claims())
+	}
+}
+
+func BenchmarkVerify(b *testing.B) {
+	s, _ := NewSigner()
+	tok, _ := s.Sign(claims())
+	ks, e := s.KeySet(), expect(t0)
+	for b.Loop() {
+		if _, err := Verify(tok, ks, e); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
