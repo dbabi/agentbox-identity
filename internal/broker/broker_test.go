@@ -198,6 +198,8 @@ func TestDenials(t *testing.T) {
 		{"no service", "task_00000000000000000000READER", "GET", "/notes", read, 404, "unknown_service"},
 		{"traversal", "task_00000000000000000000READER", "GET", "/svc/notes/notes/../admin", read, 400, "bad_path"},
 		{"encoded slash", "task_00000000000000000000READER", "GET", "/svc/notes/notes%2F..%2Fadmin", read, 400, "bad_path"},
+		{"parameter traversal", "task_00000000000000000000READER", "GET", "/svc/notes/notes/..;/admin", read, 400, "bad_path"},
+		{"path parameter", "task_00000000000000000000READER", "GET", "/svc/notes/notes;x", read, 400, "bad_path"},
 		{"homoglyph in query", "task_00000000000000000000READER", "GET", "/svc/notes/notes?dr\u0443_run=true", read, 400, "bad_path"},
 		{"invalid UTF-8 in query", "task_00000000000000000000READER", "GET", "/svc/notes/notes?all=\xff", read, 400, "bad_path"},
 	}
@@ -227,6 +229,35 @@ func TestDenials(t *testing.T) {
 	}
 	if n := f.calls(); n != 0 {
 		t.Fatalf("upstream called %d times on denied requests", n)
+	}
+}
+
+// The auth scheme is case-insensitive, and one or more spaces follow it (RFC 9110 11.1, RFC 6750 2.1).
+func TestBearerScheme(t *testing.T) {
+	f := newFixture(t)
+	const task = "task_000000000000000000000000T1"
+	tok := f.task(t, task, time.Minute, "notes:read")
+	for _, c := range []struct {
+		prefix string
+		code   int
+		want   string // the reply's task, or its error
+	}{
+		{"Bearer ", 200, task},
+		{"bearer ", 200, task},
+		{"BEARER ", 200, task},
+		{"Bearer  ", 200, task},
+		{"Bearer", 401, "no_token"},
+		{"Basic ", 401, "no_token"},
+	} {
+		req := httptest.NewRequest("GET", "/svc/notes/notes", nil)
+		req.Header.Set("Authorization", c.prefix+tok)
+		w := httptest.NewRecorder()
+		f.b.Handler(task).ServeHTTP(w, req)
+		var body map[string]any
+		_ = json.Unmarshal(w.Body.Bytes(), &body)
+		if w.Code != c.code || (body["task"] != c.want && body["error"] != c.want) {
+			t.Errorf("%q: got %d %v, want %d %s", c.prefix, w.Code, body, c.code, c.want)
+		}
 	}
 }
 

@@ -52,9 +52,14 @@ key file to steal. Tasks are in memory too, for the same reason. The audit log i
 ## 6. Policy: deny unless a rule matches; one scope per rule
 
 A rule is service + method + path prefix (on segment boundaries) giving one scope, and optionally `approve`. The broker
-refuses paths with `..`, `.`, `//`, backslashes, NUL or escaped slashes rather than resolving them, because the
-service might resolve them differently; the path policy checks is the path the broker forwards. The stand-in service
-checks audience and scope again itself, so a broker bug alone can't widen access.
+refuses paths with `..`, `.`, `//`, `;`, backslashes or NUL rather than resolving them, because the service might
+resolve them differently; the path policy checks is the path the broker forwards. Servlet containers such as Tomcat
+cut each segment at a `;`, then resolve dot segments. So policy would check `/notes/x/..;/locked` against the `/notes`
+rule, while Tomcat serves `/notes/locked`, and a stricter rule for `/notes/locked` would never apply. A path must also
+have one spelling, the one Go writes: letters, digits and `-._~$&+,/:=@` as they are, and every other byte as `%XX` in
+uppercase hex. Any other escape, such as `%2F`, `%40` or `%c3%a9`, is refused, so the service gets the path byte for
+byte as the agent sent it. The stand-in service checks audience and scope again itself, so a broker bug alone can't
+widen access.
 
 ## 7. Approval is per request
 

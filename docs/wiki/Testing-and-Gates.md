@@ -21,7 +21,8 @@ control API and the stand-in service. Output: [results/checks.txt](../../results
 | Pass on another task's socket | `TestDenials/wrong_socket`, `TestEndToEnd` |
 | Revoke, including open connections and parked approvals | `TestRevoke`, `TestEndToEnd`, `TestApproval`, `TestApprovedButRevokedMeanwhile` |
 | Approval: approve, deny, timeout | `TestApproval`, `TestApprovalTimeout`, `TestApprovalOverControl` |
-| Path tricks refused | `TestDenials/traversal`, `TestDenials/encoded_slash`, `TestCleanPath` |
+| Path tricks refused: dot segments, `;` parameters such as `..;`, escaped slashes, escapes Go would not write | `TestDenials/traversal`, `TestDenials/encoded_slash`, `TestDenials/parameter_traversal`, `TestDenials/path_parameter`, `TestCleanPath` |
+| The `Authorization` scheme in any case, with one or more spaces after it | `TestBearerScheme` |
 | Audit names the task; chain detects edits | `TestDenials`, `TestTamperDetected`, `TestChainResumesAcrossOpens` |
 | A refused token with a valid signature, such as another task's expired pass, is logged under its own task | `TestRefusedTokenNamesItsTask`, `TestDenials` |
 | Records and approval requests show the target the service gets: the escaped path and the query, with `&` as itself | `TestApprovalShowsForwardedTarget`, `TestApprovalOverControl` |

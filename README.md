@@ -99,7 +99,10 @@ You need Go 1.26 on macOS or Linux. Everything listens on 127.0.0.1 or on Unix s
   access token (RFC 8693 style, with the broker as the actor). Each task's socket takes a burst of 20 requests, then
   10 a second. Requests over that get 429 `rate_limited`.
 - **Policy.** Deny unless a rule matches. A rule maps a service, method and path prefix to one scope, and can require
-  approval. Paths with `..`, `//` or escaped slashes are refused, not resolved.
+  approval. The broker refuses some paths with 400 `bad_path`, rather than resolve them. It refuses `.` and `..`
+  segments, `//`, `;`, backslashes and NUL, escaped or not. A path must also have one spelling. Letters, digits and
+  `-._~$&+,/:=@` stay as they are; every other byte is `%XX`, in uppercase hex. So `%40`, `%2F`, `%c3%a9` and a bare
+  `(` are refused, while `@`, `%C3%A9` and `%28` pass.
 - **Audit.** One JSON record per line, each holding the hash of the line before it. If a record can't be written, the
   request is refused. So are `task create`, `approve` and `deny`. `task revoke` still takes effect, and its reply says
   the record is missing. After a failed write the log takes no more records, so requests fail until the daemon

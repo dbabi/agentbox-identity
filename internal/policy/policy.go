@@ -85,10 +85,11 @@ func (p *Policy) Match(service, method, path string) (Rule, bool) {
 var ErrPath = errors.New("bad_path")
 
 // CleanPath returns the path that policy checks and that the broker forwards, so the two can never differ. It refuses
-// escaped slashes and dot segments instead of resolving them, because the upstream might resolve them differently.
+// escaped slashes, dot segments and ';' instead of resolving them, because the upstream might resolve them differently:
+// a servlet container drops ";params" from each segment, then resolves dot segments, so "/a/..;/b" reaches "/b".
 func CleanPath(u *url.URL) (string, error) {
 	p := u.Path
-	if u.RawPath != "" || p == "" || p[0] != '/' || strings.Contains(p, "//") || strings.ContainsAny(p, "\\\x00") {
+	if u.RawPath != "" || p == "" || p[0] != '/' || strings.Contains(p, "//") || strings.ContainsAny(p, "\\\x00;") {
 		return "", ErrPath
 	}
 	for _, seg := range strings.Split(p, "/") {

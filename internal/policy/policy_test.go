@@ -68,14 +68,19 @@ func TestLoadRejects(t *testing.T) {
 }
 
 func TestCleanPath(t *testing.T) {
-	ok := map[string]string{"/notes": "/notes", "/notes/1": "/notes/1", "/notes/a%20b": "/notes/a b"}
+	ok := map[string]string{"/notes": "/notes", "/notes/1": "/notes/1", "/notes/a%20b": "/notes/a b",
+		"/notes/a@b": "/notes/a@b", "/notes/caf%C3%A9": "/notes/café", "/notes/a%28b%29": "/notes/a(b)"}
 	for in, want := range ok {
 		u, _ := url.Parse(in)
 		if got, err := CleanPath(u); err != nil || got != want {
 			t.Errorf("%s: %q %v", in, got, err)
 		}
 	}
-	for _, in := range []string{"/notes/../admin", "/notes/./x", "/notes%2F..%2Fadmin", "//notes", "/notes//x", `/a\b`, "/a%00"} {
+	for _, in := range []string{"/notes/../admin", "/notes/./x", "/notes%2F..%2Fadmin", "//notes", "/notes//x", `/a\b`, "/a%00",
+		// A servlet container drops ";params" from each segment, then resolves dot segments.
+		"/notes/..;/admin", "/notes;x", "/notes/x/..;/locked", "/notes/locked;v=1", "/notes/a%3Bb",
+		// Another spelling than Go's: an escape it would not write, lowercase hex, a byte it would escape.
+		"/notes/a%40b", "/notes/caf%c3%a9", "/notes/a(b)"} {
 		u, err := url.Parse(in)
 		if err != nil {
 			continue

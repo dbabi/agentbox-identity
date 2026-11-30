@@ -210,10 +210,12 @@ func (b *Broker) waitApproval(ctx context.Context, ev audit.Event) *denial {
 	return nil
 }
 
+// bearer takes the pass from the Authorization header. The scheme is case-insensitive, and one or more spaces follow
+// it (RFC 9110 11.1, RFC 6750 2.1).
 func bearer(r *http.Request) (string, bool) {
-	h := r.Header.Get("Authorization")
-	tok, ok := strings.CutPrefix(h, "Bearer ")
-	return tok, ok && tok != ""
+	scheme, tok, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+	tok = strings.TrimLeft(tok, " ")
+	return tok, strings.EqualFold(scheme, "Bearer") && tok != ""
 }
 
 // splitService turns "/svc/notes/notes/1" into ("notes", "/notes/1").
