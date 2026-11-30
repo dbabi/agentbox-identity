@@ -18,7 +18,8 @@ import (
 // MaxLen bounds a token before any decoding work.
 const MaxLen = 4096
 
-// Strict: non-canonical encodings would give one token many spellings.
+// Strict: non-canonical encodings would give one token many spellings. Strict still skips '\r' and '\n', so Verify
+// refuses those first.
 var b64 = base64.RawURLEncoding.Strict()
 
 // Claims is the full claim set. Scope is space-separated, as in RFC 8693 and RFC 9068.
@@ -124,7 +125,7 @@ var (
 // Verify checks the signature first, then the claims, and returns them only if all checks pass.
 func Verify(tok string, keys KeySet, e Expect) (Claims, error) {
 	var c Claims
-	if len(tok) > MaxLen {
+	if len(tok) > MaxLen || strings.ContainsAny(tok, "\r\n") {
 		return c, ErrMalformed
 	}
 	parts := strings.Split(tok, ".")
@@ -180,15 +181,14 @@ func Verify(tok string, keys KeySet, e Expect) (Claims, error) {
 	return c, nil
 }
 
-// strictUnmarshal refuses unknown fields and trailing data, so a token can't smuggle claims we ignore.
+// strictUnmarshal accepts only the exact JSON that Sign writes for v, so a token can't smuggle claims we ignore.
+// encoding/json alone matches names in any case and keeps the last of a repeated name.
 func strictUnmarshal(b []byte, v any) error {
-	d := json.NewDecoder(bytes.NewReader(b))
-	d.DisallowUnknownFields()
-	if err := d.Decode(v); err != nil {
+	if err := json.Unmarshal(b, v); err != nil {
 		return err
 	}
-	if d.More() {
-		return errors.New("trailing data")
+	if out, err := json.Marshal(v); err != nil || !bytes.Equal(out, b) {
+		return errors.New("not the JSON we write")
 	}
 	return nil
 }

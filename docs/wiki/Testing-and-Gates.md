@@ -16,7 +16,7 @@ control API and the stand-in service. Output: [results/checks.txt](../../results
 |---|---|
 | The agent reaches the service with its pass | `TestAllowWithTaskIdentity`, `TestEndToEnd` |
 | The pass is refused by the service itself | `TestTaskTokenUselessAtService`, upstream `TestScopeAndAudience` |
-| Expired pass | `TestDenials/expired`, `TestExpiryAndRevoke` |
+| Expired pass | `TestDenials/expired`, `TestExpiryAndRevoke`, `TestLastSecondDenied` |
 | Out of scope | `TestDenials/out_of_scope`, `TestMintAccess` |
 | Pass on another task's socket | `TestDenials/wrong_socket`, `TestEndToEnd` |
 | Revoke, including open connections and parked approvals | `TestRevoke`, `TestEndToEnd`, `TestApproval`, `TestApprovedButRevokedMeanwhile` |
@@ -24,12 +24,12 @@ control API and the stand-in service. Output: [results/checks.txt](../../results
 | Path tricks refused | `TestDenials/traversal`, `TestDenials/encoded_slash`, `TestCleanPath` |
 | Audit names the task; chain detects edits | `TestDenials`, `TestTamperDetected`, `TestChainResumesAcrossOpens` |
 | Fail closed when the audit log can't be written | `TestAuditFailureFailsClosed` |
-| Token parsing: `alg: none`, HS256, unknown claims, forged signature, other spellings | `TestRejects`, `FuzzVerify` |
+| Token parsing: `alg: none`, HS256, unknown or repeated claims, names in another case, forged signature, other spellings | `TestRejects`, `FuzzVerify` |
 
 `FuzzVerify` replaces one span of a token it signed with up to 16 bytes the fuzzer picks. It fails if `Verify` accepts
 the result. No change outside the signature segment passes the signature check, so the payload parsing and the claim
-checks are not fuzzed. The 60 s run in [results/checks.txt](../../results/checks.txt) failed after 0.67 s: `Verify`
-accepted an LF in the signature segment, the bug reported in #32.
+checks are not fuzzed. The 60 s run in [results/checks.txt](../../results/checks.txt) tried about 11.7 million
+inputs. `Verify` refused every one that differs from the token it signed.
 
 ## Demo
 

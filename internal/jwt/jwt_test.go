@@ -58,6 +58,11 @@ func TestRejects(t *testing.T) {
 	// Same kid, other key: the signature check must catch it, not the kid lookup.
 	other.kid = s.kid
 	forged, _ := other.Sign(claims())
+	raw := func(j string) string { return b64.EncodeToString([]byte(j)) }
+	hj := `{"alg":"EdDSA","typ":"JWT","kid":"` + s.kid + `"}`
+	pb, _ := json.Marshal(claims())
+	pj := string(pb)
+	n := len(good) - 10 // inside the signature segment
 
 	cases := []struct {
 		name string
@@ -68,8 +73,8 @@ func TestRejects(t *testing.T) {
 		{"empty", "", t0, ErrMalformed},
 		{"two parts", parts[0] + "." + parts[1], t0, ErrMalformed},
 		{"too long", strings.Repeat("a", MaxLen+1), t0, ErrMalformed},
-		{"alg none", enc(map[string]string{"alg": "none", "typ": "JWT", "kid": s.kid}) + "." + parts[1] + ".", t0, ErrAlg},
-		{"alg HS256", enc(map[string]string{"alg": "HS256", "typ": "JWT", "kid": s.kid}) + "." + parts[1] + "." + parts[2], t0, ErrAlg},
+		{"alg none", enc(header{Alg: "none", Typ: "JWT", Kid: s.kid}) + "." + parts[1] + ".", t0, ErrAlg},
+		{"alg HS256", enc(header{Alg: "HS256", Typ: "JWT", Kid: s.kid}) + "." + parts[1] + "." + parts[2], t0, ErrAlg},
 		{"extra header field", resign(enc(map[string]string{"alg": "EdDSA", "typ": "JWT", "kid": s.kid, "jku": "x"}), parts[1]), t0, ErrMalformed},
 		{"unknown kid", foreign, t0, ErrKid},
 		{"forged same kid", forged, t0, ErrSig},
@@ -77,6 +82,18 @@ func TestRejects(t *testing.T) {
 		{"unknown claim", resign(parts[0], enc(map[string]any{"iss": "iss", "sub": "s", "aud": "aud", "exp": t0.Unix() + 60, "jti": "j", "task": "t", "admin": true})), t0, ErrMalformed},
 		{"array aud", resign(parts[0], enc(map[string]any{"iss": "iss", "sub": "s", "aud": []string{"aud"}, "exp": t0.Unix() + 60, "jti": "j", "task": "t"})), t0, ErrMalformed},
 		{"trailing json", resign(parts[0], b64.EncodeToString([]byte(`{"iss":"iss"} {}`))), t0, ErrMalformed},
+		// Other spellings of a token we signed: the decoder skips CR and LF, even in strict mode.
+		{"LF in signature", good[:n] + "\n" + good[n:], t0, ErrMalformed},
+		{"CR in signature", good[:n] + "\r" + good[n:], t0, ErrMalformed},
+		{"CRLF in signature", good[:n] + "\r\n" + good[n:], t0, ErrMalformed},
+		{"trailing LF", good + "\n", t0, ErrMalformed},
+		{"LF in header", parts[0][:5] + "\n" + parts[0][5:] + "." + parts[1] + "." + parts[2], t0, ErrMalformed},
+		// Signed, but not the JSON we write: encoding/json matches names in any case and keeps the last of a repeat.
+		{"header names in upper case", resign(raw(`{"ALG":"EdDSA","TYP":"JWT","KID":"`+s.kid+`"}`), parts[1]), t0, ErrMalformed},
+		{"claim name in upper case", resign(parts[0], raw(strings.Replace(pj, `"iss"`, `"ISS"`, 1))), t0, ErrMalformed},
+		{"repeated claim", resign(parts[0], raw(strings.Replace(pj, `"aud":"aud"`, `"aud":"svc:x","aud":"aud"`, 1))), t0, ErrMalformed},
+		{"trailing brace in header", resign(raw(hj+"}"), parts[1]), t0, ErrMalformed},
+		{"trailing bracket in claims", resign(parts[0], raw(pj+"]")), t0, ErrMalformed},
 		{"no jti", mod(func(c *Claims) { c.Jti = "" }), t0, ErrClaims},
 		{"no task", mod(func(c *Claims) { c.Task = "" }), t0, ErrClaims},
 		{"wrong iss", mod(func(c *Claims) { c.Iss = "evil" }), t0, ErrIss},

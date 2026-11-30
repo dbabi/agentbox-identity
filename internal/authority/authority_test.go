@@ -3,8 +3,10 @@ package authority
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -74,6 +76,28 @@ func TestCreateRejects(t *testing.T) {
 	}
 }
 
+// The issuer must never hand out a pass that its own Authenticate refuses as too long.
+func TestCreateRefusesOverlongPass(t *testing.T) {
+	a, _ := newAuth(t)
+	var scopes []string
+	for i := range 100 {
+		scopes = append(scopes, fmt.Sprintf("s%02d:%s", i, strings.Repeat("x", 60))) // 64 bytes, the longest scope
+		tok, _, err := a.CreateTask(fmt.Sprintf("task_%026d", i), scopes, time.Minute)
+		if err != nil {
+			if i == 0 {
+				t.Fatal(err)
+			}
+			continue
+		}
+		if i == 99 {
+			t.Fatalf("100 scopes: issued a %d-byte pass", len(tok))
+		}
+		if _, err := a.Authenticate(tok); err != nil {
+			t.Fatalf("%d scopes: issued a %d-byte pass that Authenticate refuses: %v", i+1, len(tok), err)
+		}
+	}
+}
+
 func TestExpiryAndRevoke(t *testing.T) {
 	a, c := newAuth(t)
 	tok, _, _ := a.CreateTask("task_000000000000000000000000T1", []string{"s"}, 10*time.Second)
@@ -132,6 +156,15 @@ func TestMintAccess(t *testing.T) {
 	// And a task token is not an access token: a service refuses it.
 	if _, err := jwt.Verify(tok, a.KeySet(), jwt.Expect{Iss: a.Issuer, Aud: "svc:notes", Now: c.t}); !errors.Is(err, jwt.ErrAud) {
 		t.Fatalf("task token at service: %v", err)
+	}
+	// In the second from the pass's exp on, Authenticate still accepts it (leeway), but an access token would get
+	// exp == iat: expired the moment it is made.
+	c.t = time.Unix(claims.Exp, 500_000_000)
+	if _, err := a.Authenticate(tok); err != nil {
+		t.Fatal(err)
+	}
+	if at, err := a.MintAccess(claims, "notes", "notes:read"); !errors.Is(err, jwt.ErrExpired) {
+		t.Fatalf("minted %q in the pass's last second: %v", at, err)
 	}
 }
 

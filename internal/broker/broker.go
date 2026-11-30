@@ -16,6 +16,7 @@ import (
 	"github.com/dbabi/agentbox-identity/internal/approval"
 	"github.com/dbabi/agentbox-identity/internal/audit"
 	"github.com/dbabi/agentbox-identity/internal/authority"
+	"github.com/dbabi/agentbox-identity/internal/jwt"
 	"github.com/dbabi/agentbox-identity/internal/policy"
 )
 
@@ -107,6 +108,10 @@ func (b *Broker) serve(w http.ResponseWriter, r *http.Request, bound string) {
 		}
 	}
 	at, err := b.Auth.MintAccess(claims, svc, rule.Scope)
+	if errors.Is(err, jwt.ErrExpired) {
+		fail(deny(http.StatusUnauthorized, err.Error()))
+		return
+	}
 	if err != nil {
 		fail(deny(http.StatusInternalServerError, "mint_failed"))
 		return

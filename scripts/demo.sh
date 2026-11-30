@@ -52,11 +52,13 @@ echo "$direct"; case "$direct" in *wrong_audience*401) echo "PASS (want 401 wron
 step "4. Out of scope fails: A has no notes:admin"
 expect 403 out_of_scope env AGENTBOX_TASK_TOKEN="$TOK" $AID agent -socket "$SOCK" DELETE /svc/notes/notes/1
 
-step "5. A token past its lifetime fails (task B lives 1 s; by then its own socket is swept, so it is tried on A's socket, where expiry is checked before the socket binding)"
-created=$($AID task create -dir "$DIR" -scope notes:read -ttl 1s)
+step "5. A token past its lifetime fails (task B lives 2 s; by then its own socket is swept, so it is tried on A's socket, where expiry is checked before the socket binding)"
+# 2 s, not 1 s: exp is rounded down to a whole second, so a 1 s pass can reach it at once, and from exp on the broker
+# refuses it. The sleep outlasts exp and the 1 s of leeway after it, so the pass fails before the socket check.
+created=$($AID task create -dir "$DIR" -scope notes:read -ttl 2s)
 TOK2=$(field token <<<"$created"); SOCK2=$(field socket <<<"$created")
 expect 200 env AGENTBOX_TASK_TOKEN="$TOK2" $AID agent -socket "$SOCK2" GET /svc/notes/notes
-sleep 2.2
+sleep 3.2
 expect 401 expired env AGENTBOX_TASK_TOKEN="$TOK2" $AID agent -socket "$SOCK" GET /svc/notes/notes
 
 step "6. A token on another task's socket fails"

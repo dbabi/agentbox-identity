@@ -105,7 +105,12 @@ func serve(args []string) error {
 		return err
 	}
 	defer lg.Close()
-	a, err := authority.New("http://" + *listen)
+	dl, err := net.Listen("tcp", *listen)
+	if err != nil {
+		return err
+	}
+	// The bound address, not the flag: with port 0 only the listener knows the port services must fetch keys from.
+	a, err := authority.New("http://" + dl.Addr().String())
 	if err != nil {
 		return err
 	}
@@ -116,10 +121,6 @@ func serve(args []string) error {
 	}
 	defer s.Close()
 	cl, err := server.Listen(s.ControlPath())
-	if err != nil {
-		return err
-	}
-	dl, err := net.Listen("tcp", *listen)
 	if err != nil {
 		return err
 	}

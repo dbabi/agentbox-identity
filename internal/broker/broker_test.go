@@ -221,6 +221,25 @@ func TestDenials(t *testing.T) {
 	}
 }
 
+func TestLastSecondDenied(t *testing.T) {
+	f := newFixture(t)
+	tok := f.task(t, "task_000000000000000000000000T1", 10*time.Second, "notes:read")
+	f.clk.add(9500 * time.Millisecond) // the second before exp: the access token gets 1 s
+	if r := f.do(t, "task_000000000000000000000000T1", "GET", "/svc/notes/notes", tok); r.code != 200 {
+		t.Fatalf("second before exp: %+v", r)
+	}
+	// From exp on, the pass is still in its leeway, but an access token would expire the moment it is made.
+	f.clk.add(time.Second)
+	r := f.do(t, "task_000000000000000000000000T1", "GET", "/svc/notes/notes", tok)
+	if r.code != 401 || r.body["error"] != "expired" || f.calls() != 1 {
+		t.Fatalf("last second: %+v calls=%d", r, f.calls())
+	}
+	recs := records(t, f.logPath)
+	if rec := recs[len(recs)-1]; rec.Decision != "deny" || rec.Reason != "expired" {
+		t.Fatalf("record: %+v", rec)
+	}
+}
+
 func TestRevoke(t *testing.T) {
 	f := newFixture(t)
 	tok := f.task(t, "task_000000000000000000000000T1", time.Minute, "notes:read")

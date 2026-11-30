@@ -119,6 +119,9 @@ func (a *Authority) CreateTask(id string, scopes []string, ttl time.Duration) (s
 	if err != nil {
 		return "", Task{}, err
 	}
+	if len(tok) > jwt.MaxLen {
+		return "", Task{}, fmt.Errorf("too many scopes: the pass would be %d bytes, over the %d-byte limit", len(tok), jwt.MaxLen)
+	}
 	a.tasks[id] = t
 	return tok, *t, nil
 }
@@ -168,7 +171,8 @@ func (a *Authority) Authenticate(tok string) (jwt.Claims, error) {
 }
 
 // MintAccess exchanges a verified task token for an access token to one service with one scope (RFC 8693 style: the
-// broker is the actor). It never outlives the task token.
+// broker is the actor). It never outlives the task token, and it refuses with jwt.ErrExpired from the task token's
+// exp on.
 func (a *Authority) MintAccess(task jwt.Claims, service, scope string) (string, error) {
 	if !task.HasScope(scope) {
 		return "", errors.New("scope not held")
@@ -177,6 +181,11 @@ func (a *Authority) MintAccess(task jwt.Claims, service, scope string) (string, 
 	exp := now.Add(AccessTTL).Unix()
 	if exp > task.Exp {
 		exp = task.Exp
+	}
+	// Authenticate's leeway still accepts the task token in the second from its exp on. A token made then would have
+	// exp == iat, and a service that allows no leeway would refuse it.
+	if exp <= now.Unix() {
+		return "", jwt.ErrExpired
 	}
 	return a.signer.Sign(jwt.Claims{
 		Iss: a.Issuer, Sub: task.Sub, Aud: ServiceAudience(service), Iat: now.Unix(), Nbf: now.Unix(), Exp: exp,

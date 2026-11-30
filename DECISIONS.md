@@ -38,10 +38,11 @@ Order of checks: signature, issuer, audience and expiry first, then revoked, the
 
 ## 4. Hand-rolled EdDSA JWT, no JWT library
 
-About 200 lines on `crypto/ed25519`. It accepts one algorithm, one header shape, one audience, known claims only
-(unknown fields are rejected), and strict base64 so one token has exactly one spelling. A general JWT library would
-bring algorithm agility, the source of the classic `alg: none` and key-confusion bugs. `FuzzVerify` replaces a span of
-a token it signed and checks that `Verify` refuses the result.
+About 200 lines on `crypto/ed25519`. It accepts one algorithm, one header shape, one audience and known claims only:
+the header and claims must be the exact JSON the issuer writes, so unknown or repeated names, names in another case and
+trailing data are rejected. Base64 is strict and may not hold CR or LF, which Go's decoder skips, so one token has
+exactly one spelling. A general JWT library would bring algorithm agility, the source of the classic `alg: none` and
+key-confusion bugs. `FuzzVerify` replaces a span of a token it signed and checks that `Verify` refuses the result.
 
 ## 5. The signing key lives only in memory
 
