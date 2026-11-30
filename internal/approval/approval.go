@@ -17,7 +17,7 @@ type Request struct {
 	Task    string    `json:"task"`
 	Service string    `json:"service"`
 	Method  string    `json:"method"`
-	Path    string    `json:"path"`
+	Path    string    `json:"path"` // as sent to the service: escaped, with the query
 	Scope   string    `json:"scope"`
 	Created time.Time `json:"created"`
 }

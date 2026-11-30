@@ -40,6 +40,7 @@ type fixture struct {
 	up       *httptest.Server
 	logPath  string
 	upCalled int
+	upLast   string // the request target of the service's last call
 	mu       sync.Mutex
 }
 
@@ -55,6 +56,7 @@ func newFixture(t *testing.T) *fixture {
 	f.up = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.upCalled++
+		f.upLast = r.RequestURI
 		f.mu.Unlock()
 		svc.ServeHTTP(w, r)
 	}))
@@ -104,6 +106,8 @@ func (f *fixture) do(t *testing.T, bound, method, path, tok string) result {
 }
 
 func (f *fixture) calls() int { f.mu.Lock(); defer f.mu.Unlock(); return f.upCalled }
+
+func (f *fixture) last() string { f.mu.Lock(); defer f.mu.Unlock(); return f.upLast }
 
 func records(t *testing.T, path string) []audit.Record {
 	t.Helper()
@@ -194,6 +198,8 @@ func TestDenials(t *testing.T) {
 		{"no service", "task_00000000000000000000READER", "GET", "/notes", read, 404, "unknown_service"},
 		{"traversal", "task_00000000000000000000READER", "GET", "/svc/notes/notes/../admin", read, 400, "bad_path"},
 		{"encoded slash", "task_00000000000000000000READER", "GET", "/svc/notes/notes%2F..%2Fadmin", read, 400, "bad_path"},
+		{"homoglyph in query", "task_00000000000000000000READER", "GET", "/svc/notes/notes?dr\u0443_run=true", read, 400, "bad_path"},
+		{"invalid UTF-8 in query", "task_00000000000000000000READER", "GET", "/svc/notes/notes?all=\xff", read, 400, "bad_path"},
 	}
 	for _, c := range cases {
 		// Each case checks only its own record, so it also passes when run alone: the docs cite cases by name.
@@ -208,8 +214,11 @@ func TestDenials(t *testing.T) {
 				t.Fatalf("%d records for one request", len(recs)-n)
 			}
 			want := c.bound
-			if c.reason == "wrong_socket" {
+			switch c.reason {
+			case "wrong_socket":
 				want = "task_00000000000000000000READER" // the task the token names
+			case "no_token", "malformed", "unknown_kid":
+				want = "" // no valid signature, so no task: the record names the socket only
 			}
 			if rec := recs[n]; rec.Decision != "deny" || rec.Reason != c.reason || rec.Task != want || rec.Socket != c.bound {
 				t.Errorf("record: %+v", rec)
@@ -254,16 +263,17 @@ func TestRevoke(t *testing.T) {
 	}
 }
 
-// approve runs a DELETE that needs approval, decides it with decide once it is parked, and returns the result.
-func (f *fixture) approve(t *testing.T, tok string, decide func(approval.Request)) result {
+// approve runs a DELETE of path that needs approval, checks that the human sees target, decides it with decide once it
+// is parked, and returns the result.
+func (f *fixture) approve(t *testing.T, tok, path, target string, decide func(approval.Request)) result {
 	t.Helper()
 	before := f.calls()
 	done := make(chan result, 1)
-	go func() { done <- f.do(t, "task_000000000000000000000000T1", "DELETE", "/svc/notes/notes/1", tok) }()
+	go func() { done <- f.do(t, "task_000000000000000000000000T1", "DELETE", path, tok) }()
 	deadline := time.Now().Add(time.Second)
 	for {
 		if l := f.b.Approvals.List(); len(l) == 1 {
-			if l[0].Task != "task_000000000000000000000000T1" || l[0].Method != "DELETE" || l[0].Path != "/notes/1" || l[0].Scope != "notes:admin" {
+			if l[0].Task != "task_000000000000000000000000T1" || l[0].Method != "DELETE" || l[0].Path != target || l[0].Scope != "notes:admin" {
 				t.Fatalf("pending %+v", l[0])
 			}
 			if f.calls() != before {
@@ -286,16 +296,16 @@ func TestApproval(t *testing.T) {
 	if r := f.do(t, "task_000000000000000000000000T1", "POST", "/svc/notes/notes", tok); r.code != 201 {
 		t.Fatal(r)
 	}
-	r := f.approve(t, tok, func(a approval.Request) { _, _ = f.b.Approvals.Decide(a.ID, false, nil) })
+	r := f.approve(t, tok, "/svc/notes/notes/1", "/notes/1", func(a approval.Request) { _, _ = f.b.Approvals.Decide(a.ID, false, nil) })
 	if r.code != 403 || r.body["error"] != "approval_denied" {
 		t.Fatalf("denied: %+v", r)
 	}
-	r = f.approve(t, tok, func(a approval.Request) { _, _ = f.b.Approvals.Decide(a.ID, true, nil) })
+	r = f.approve(t, tok, "/svc/notes/notes/1", "/notes/1", func(a approval.Request) { _, _ = f.b.Approvals.Decide(a.ID, true, nil) })
 	if r.code != 200 || r.body["task"] != "task_000000000000000000000000T1" {
 		t.Fatalf("approved: %+v", r)
 	}
 	// Revoked while parked: the request fails and never reaches the service.
-	r = f.approve(t, tok, func(a approval.Request) {
+	r = f.approve(t, tok, "/svc/notes/notes/1", "/notes/1", func(a approval.Request) {
 		_ = f.b.Auth.Revoke("task_000000000000000000000000T1")
 		f.b.Approvals.DenyTask("task_000000000000000000000000T1")
 	})
@@ -319,7 +329,7 @@ func TestApproval(t *testing.T) {
 func TestApprovedButRevokedMeanwhile(t *testing.T) {
 	f := newFixture(t)
 	tok := f.task(t, "task_000000000000000000000000T1", time.Minute, "notes:admin")
-	r := f.approve(t, tok, func(a approval.Request) {
+	r := f.approve(t, tok, "/svc/notes/notes/1", "/notes/1", func(a approval.Request) {
 		_ = f.b.Auth.Revoke("task_000000000000000000000000T1")
 		_, _ = f.b.Approvals.Decide(a.ID, true, nil)
 	})
@@ -337,16 +347,93 @@ func TestApprovalTimeout(t *testing.T) {
 	}
 }
 
+// The human approves, and each record of the request shows, the target the service gets: the escaped path and the
+// query. A decoded path would show an escaped '?' as the start of a query, and leave the real query out.
+func TestApprovalShowsForwardedTarget(t *testing.T) {
+	f := newFixture(t)
+	tok := f.task(t, "task_000000000000000000000000T1", time.Minute, "notes:admin")
+	approve := func(a approval.Request) { _, _ = f.b.Approvals.Decide(a.ID, true, nil) }
+	for _, c := range []struct{ path, target string }{
+		{"/svc/notes/notes/1?all=true", "/notes/1?all=true"},
+		{"/svc/notes/notes/1%3Fdry_run=true", "/notes/1%3Fdry_run=true"},
+		{"/svc/notes/notes/1?dry_run=true;&all=true", "/notes/1?all=true"}, // a parameter that doesn't parse is dropped
+	} {
+		n := len(records(t, f.logPath))
+		if r := f.approve(t, tok, c.path, c.target, approve); r.code != 404 { // approved; the stand-in has no note 1
+			t.Fatalf("%s: %+v", c.path, r)
+		}
+		if got := f.last(); got != c.target {
+			t.Errorf("%s: the service got %s", c.path, got)
+		}
+		recs := records(t, f.logPath)[n:]
+		if len(recs) != 3 { // approval_wait, access, access_done
+			t.Fatalf("%s: %d records", c.path, len(recs))
+		}
+		for _, rec := range recs {
+			if rec.Path != c.target {
+				t.Errorf("%s: the %s record says %s", c.path, rec.Type, rec.Path)
+			}
+		}
+	}
+}
+
+// Another task's pass that has expired, and an access token, are refused before the socket check. Their signature is
+// valid, so the record names the token's own task and jti, and the socket's task only as the socket.
+func TestRefusedTokenNamesItsTask(t *testing.T) {
+	f := newFixture(t)
+	a, b := "task_00000000000000000000000AAA", "task_00000000000000000000000BBB"
+	f.task(t, a, time.Hour, "notes:read")
+	pass := f.task(t, b, 5*time.Second, "notes:read")
+	claims, err := f.b.Auth.Authenticate(pass)
+	if err != nil {
+		t.Fatal(err)
+	}
+	access, err := f.b.Auth.MintAccess(claims, "notes", "notes:read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ac, err := jwt.Verify(access, f.b.Auth.KeySet(), jwt.Expect{Iss: f.b.Auth.Issuer, Aud: "svc:notes", Now: f.clk.now()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.clk.add(5*time.Second + authority.Leeway)
+	for _, c := range []struct{ tok, reason, jti string }{
+		{pass, "expired", claims.Jti},
+		{access, "wrong_audience", ac.Jti},
+	} {
+		n := len(records(t, f.logPath))
+		if r := f.do(t, a, "GET", "/svc/notes/notes", c.tok); r.code != 401 || r.body["error"] != c.reason {
+			t.Fatalf("got %+v, want 401 %s", r, c.reason)
+		}
+		if rec := records(t, f.logPath)[n]; rec.Task != b || rec.Jti != c.jti || rec.Socket != a {
+			t.Errorf("%s: record %+v", c.reason, rec)
+		}
+	}
+}
+
+// A request refused before the broker strips /svc/<service> records the whole target as the agent sent it. The decoded
+// path would show the escaped '?' as the start of a query, and leave the real query out.
+func TestRefusedRecordsTargetAsSent(t *testing.T) {
+	f := newFixture(t)
+	const target = "/svc/notes/notes%3Fx?y=1"
+	if r := f.do(t, "task_000000000000000000000000T1", "GET", target, ""); r.code != 401 || r.body["error"] != "no_token" {
+		t.Fatalf("got %+v", r)
+	}
+	if rec := records(t, f.logPath)[0]; rec.Path != target {
+		t.Fatalf("the record says %s", rec.Path)
+	}
+}
+
 // A request with no token and a 600 KB path is refused. Its record is cut, so the log still verifies and opens.
 func TestLongPathRecordBounded(t *testing.T) {
 	f := newFixture(t)
-	// '<' takes 6 bytes in JSON: uncut, the record would be 1.2 MB, more than verify reads.
-	r := f.do(t, "task_000000000000000000000000T1", "GET", "/svc/notes/notes/"+strings.Repeat("%3C", 200_000), "")
+	// '"' takes 2 bytes in JSON, and the record keeps the path as sent: uncut, it would be 1.2 MB, more than verify reads.
+	r := f.do(t, "task_000000000000000000000000T1", "GET", "/svc/notes/notes/"+strings.Repeat(`"`, 600_000), "")
 	if r.code != 401 || r.body["error"] != "no_token" {
 		t.Fatalf("got %+v", r)
 	}
 	recs := records(t, f.logPath) // verifies the chain first
-	want := "/svc/notes/notes/" + strings.Repeat("<", audit.MaxField-17) + "...[cut from 200017 bytes]"
+	want := "/svc/notes/notes/" + strings.Repeat(`"`, audit.MaxField-17) + "...[cut from 600017 bytes]"
 	if len(recs) != 1 {
 		t.Fatalf("%d records", len(recs))
 	}

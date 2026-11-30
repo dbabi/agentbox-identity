@@ -150,7 +150,8 @@ func (a *Authority) Tasks() []Task {
 	return out
 }
 
-// Authenticate verifies a task token and checks the task is live. The returned claims are safe to act on.
+// Authenticate verifies a task token and checks the task is live. The claims are safe to act on only when the error is
+// nil. With an error they are still set if the signature holds, as for an expired pass, so the caller can log them.
 func (a *Authority) Authenticate(tok string) (jwt.Claims, error) {
 	c, err := jwt.Verify(tok, a.signer.KeySet(), jwt.Expect{Iss: a.Issuer, Aud: BrokerAudience, Now: a.Now(), Leeway: Leeway})
 	if err != nil {

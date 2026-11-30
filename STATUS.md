@@ -14,7 +14,7 @@ Every item below has a test, and the demo runs them all against the real binary 
 | A token past its lifetime fails | `TestDenials/expired`, `TestExpiryAndRevoke` | 5 |
 | A token out of scope fails | `TestDenials/out_of_scope`, `TestMintAccess`, upstream `TestScopeAndAudience` | 4 |
 | Revoke works, including open connections and parked approvals | `TestRevoke`, `TestEndToEnd`, `TestApproval` | 8 |
-| The audit log names the task | `TestAllowWithTaskIdentity`, `TestDenials`, `TestApprovalOverControl` | 9 |
+| The audit log names the task | `TestAllowWithTaskIdentity`, `TestDenials`, `TestRefusedTokenNamesItsTask`, `TestApprovalOverControl` | 9 |
 | A human approves or denies a request | `TestApproval`, `TestApprovalOverControl`, `TestApprovedButRevokedMeanwhile` | 7 |
 
 Also: socket binding (`wrong_socket`), path traversal refusal, fail closed when the audit log can't be written, tamper

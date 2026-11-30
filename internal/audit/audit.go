@@ -22,7 +22,9 @@ import (
 	"time"
 )
 
-// Event is what callers log. Task is always set when a token named one, so every record names its task.
+// Event is what callers log. In a record of a request, Socket is the task whose socket it came in on, and Task is the
+// task its token names if the token's signature is valid, even when the token is refused. Path is the target the
+// service gets, or, if the request is refused before the broker strips /svc/<service>, the whole target the agent sent.
 type Event struct {
 	Type     string `json:"type"` // task_create, task_revoke, access, approval_wait, approval_decide, rotate
 	Task     string `json:"task,omitempty"`
@@ -31,7 +33,7 @@ type Event struct {
 	Reason   string `json:"reason,omitempty"`
 	Service  string `json:"service,omitempty"`
 	Method   string `json:"method,omitempty"`
-	Path     string `json:"path,omitempty"`
+	Path     string `json:"path,omitempty"` // escaped, with the query
 	Scope    string `json:"scope,omitempty"`
 	Status   int    `json:"status,omitempty"`
 	Socket   string `json:"socket,omitempty"` // the task whose socket the request came in on
@@ -146,7 +148,11 @@ func (l *Log) Write(e Event) error {
 
 // line is the record of e that comes next in the chain.
 func (l *Log) line(e Event) ([]byte, error) {
-	b, err := json.Marshal(Record{Seq: l.seq + 1, Prev: l.prev, Ts: l.now().UTC().Format("2006-01-02T15:04:05.000Z"), Event: e})
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false) // a path's & reads as itself, not as a JSON escape, as in the approval request
+	err := enc.Encode(Record{Seq: l.seq + 1, Prev: l.prev, Ts: l.now().UTC().Format("2006-01-02T15:04:05.000Z"), Event: e})
+	b := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
 	if err == nil && len(b) >= MaxRecord {
 		err = fmt.Errorf("audit record of %d bytes, at or over the %d-byte limit", len(b), MaxRecord)
 	}

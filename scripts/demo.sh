@@ -56,7 +56,7 @@ step "5. A token past its lifetime fails (task B lives 2 s; by then its own sock
 # 2 s, not 1 s: exp is rounded down to a whole second, so a 1 s pass can reach it at once, and from exp on the broker
 # refuses it. The sleep outlasts exp and the 1 s of leeway after it, so the pass fails before the socket check.
 created=$($AID task create -dir "$DIR" -scope notes:read -ttl 2s)
-TOK2=$(field token <<<"$created"); SOCK2=$(field socket <<<"$created")
+TOK2=$(field token <<<"$created"); SOCK2=$(field socket <<<"$created"); T2=$(field task <<<"$created")
 expect 200 env AGENTBOX_TASK_TOKEN="$TOK2" $AID agent -socket "$SOCK2" GET /svc/notes/notes
 sleep 3.2
 expect 401 expired env AGENTBOX_TASK_TOKEN="$TOK2" $AID agent -socket "$SOCK" GET /svc/notes/notes
@@ -83,11 +83,14 @@ printf "$ agentbox-identity agent -socket %s GET /svc/notes/notes\n%s\n" "$SOCK"
 case "$out" in *"no such file"*) echo "PASS (socket gone)";; *) echo FAIL; exit 1;; esac
 expect 401 revoked env AGENTBOX_TASK_TOKEN="$TOK" $AID agent -socket "$SOCK3" GET /svc/notes/notes # elsewhere too: revoked beats wrong_socket
 
-step "9. The audit log names the task in every record, and its chain verifies"
+step "9. Every record in the audit log names a task, B's expired pass names B, and the chain verifies"
+# A request's record names its socket's task as socket, and as task only the task of a token with a valid signature.
 $AID audit verify "$DIR/audit.jsonl"
 total=$(wc -l <"$DIR/audit.jsonl" | tr -d ' ')
-named=$(grep -c '"task":"task_[0-7][0-9A-Z]\{25\}"' "$DIR/audit.jsonl")
-echo "records: $total, naming a task: $named"
-if [ "$total" = "$named" ]; then echo PASS; else echo FAIL; exit 1; fi
+id='task_[0-7][0-9A-Z]\{25\}'
+named=$(grep -c -e "\"task\":\"$id\"" -e "\"socket\":\"$id\"" "$DIR/audit.jsonl")
+expired=$(grep -c "\"task\":\"$T2\".*\"reason\":\"expired\".*\"socket\":\"$T1\"" "$DIR/audit.jsonl" || true)
+echo "records: $total, naming a task: $named, B's expired pass on A's socket under B: $expired"
+if [ "$total" = "$named" ] && [ "$expired" = 1 ]; then echo PASS; else echo FAIL; exit 1; fi
 echo; echo "audit log:"; cat "$DIR/audit.jsonl"
 step "ALL PASS"

@@ -155,17 +155,19 @@ func TestApprovalOverControl(t *testing.T) {
 	cr := e.create(t, "task_000000000000000000000000T1", "notes:admin")
 	done := make(chan int, 1)
 	go func() {
-		code, _ := call(t, UnixClient(cr.Socket), "DELETE", "/svc/notes/notes/9", cr.Token, nil)
+		code, _ := call(t, UnixClient(cr.Socket), "DELETE", "/svc/notes/notes/9?all=true&cascade=1", cr.Token, nil)
 		done <- code
 	}()
 	var pend []approval.Request
+	var raw []byte
 	for i := 0; i < 500 && len(pend) == 0; i++ {
-		_, b := call(t, e.ctl, "GET", "/approvals", "", nil)
-		_ = json.Unmarshal(b, &pend)
+		_, raw = call(t, e.ctl, "GET", "/approvals", "", nil)
+		_ = json.Unmarshal(raw, &pend)
 		time.Sleep(2 * time.Millisecond)
 	}
-	if len(pend) != 1 || pend[0].Task != "task_000000000000000000000000T1" {
-		t.Fatalf("pending %+v", pend)
+	// The human reads the raw reply, so the & must be in it as itself.
+	if len(pend) != 1 || pend[0].Task != "task_000000000000000000000000T1" || !bytes.Contains(raw, []byte(`"path":"/notes/9?all=true&cascade=1"`)) {
+		t.Fatalf("pending %s", raw)
 	}
 	if code, b := call(t, e.ctl, "POST", "/approvals/"+pend[0].ID+"/approve", "", DecideReq{Actor: "owner"}); code != 200 {
 		t.Fatalf("approve: %d %s", code, b)
@@ -177,7 +179,7 @@ func TestApprovalOverControl(t *testing.T) {
 		t.Fatalf("second decision: %d", code)
 	}
 	b, _ := os.ReadFile(e.logPath)
-	if !strings.Contains(string(b), `"type":"approval_decide","task":"task_000000000000000000000000T1"`) || !strings.Contains(string(b), `"actor":"owner"`) {
+	if !strings.Contains(string(b), `"type":"approval_decide","task":"task_000000000000000000000000T1"`) || !strings.Contains(string(b), `"path":"/notes/9?all=true&cascade=1","scope":"notes:admin","actor":"owner"`) {
 		t.Fatalf("audit lacks the decision:\n%s", b)
 	}
 }
@@ -400,7 +402,7 @@ func TestFloodThrottled(t *testing.T) {
 		recs++
 		if r.Reason == "rate_limited" {
 			limited++
-			if r.Task != t1.Task || r.Status != 429 {
+			if r.Task != "" || r.Status != 429 { // refused before its token is read: the record names only the socket
 				t.Errorf("record %+v", r)
 			}
 		}

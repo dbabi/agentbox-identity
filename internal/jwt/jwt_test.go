@@ -103,8 +103,15 @@ func TestRejects(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := Verify(tc.tok, s.KeySet(), expect(tc.now)); !errors.Is(err, tc.want) {
+			c, err := Verify(tc.tok, s.KeySet(), expect(tc.now))
+			if !errors.Is(err, tc.want) {
 				t.Fatalf("got %v, want %v", err, tc.want)
+			}
+			// Claims come back with the error once the signature holds and they parse, and never before.
+			signed := errors.Is(err, ErrClaims) || errors.Is(err, ErrIss) || errors.Is(err, ErrAud) ||
+				errors.Is(err, ErrExpired) || errors.Is(err, ErrNotYet)
+			if signed == (c == Claims{}) {
+				t.Fatalf("claims %+v with %v", c, err)
 			}
 		})
 	}

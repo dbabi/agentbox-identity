@@ -68,18 +68,31 @@ Each line holds the SHA-256 of the previous line, so an edit, deletion, reorderi
 (`agentbox-identity audit verify`). The chain idea is agentbox's (`internal/audit/chain.go`), much reduced. The allow record is
 written before the request is forwarded; if it can't be written, the request fails with 503. An `access_done` record
 with the status follows once the response ends. When the response breaks off, as when the service cuts it short or a
-revoke closes the connection, that record says `response_cut`. Every record names the task; a request whose token
-names a different task than its socket records both (`task` and `socket`). Limit: dropping the tail of the file can't
-be detected from the file alone; agentbox seals segments for that, which is out of scope here.
+revoke closes the connection, that record says `response_cut`. A request's records name the task whose socket it came
+in on (`socket`). They also name the token's task (`task`) when its signature is valid. That holds even for an expired
+pass or an access token. A token without a valid signature names no task, so a forged one can't put a task's name in
+the log. Limit: dropping the tail of the file can't be detected from the file alone; agentbox seals segments for that,
+which is out of scope here.
 
 Control actions follow the same rule. When its record can't be written, `task create` fails and revokes the new task.
 `approve` and `deny` fail too, and the request stays parked. The decision is logged before the waiting request hears of
 it. `task revoke` always takes effect: the task is revoked first. If its record then can't be written, the reply still
 reports the revoke and gives the error in `audit_error`.
 
+A record's `path` is what the broker sends after the service's base URL: the escaped path and the query. An approval
+request shows the human the same. A decoded path would show an escaped `?` as the start of a query, and leave the real
+query out. Go's reverse proxy drops query parameters that don't parse, such as one with a `;`. The broker drops them
+before it logs the request, so the records and the approval match what is sent. A byte outside ASCII must be
+percent-encoded, in the query as in the path, or the request gets 400 `bad_path`. Unencoded, such bytes could be
+invisible in the approval, or spell a Cyrillic letter that looks like a Latin one. The log and the control socket's
+replies write `&`, `<` and `>` as they are, not as JSON escapes. A request refused before the broker strips
+`/svc/<service>` records the whole target the agent sent. In that record, bytes that aren't valid UTF-8 show as
+U+FFFD, because JSON can't hold them.
+
 A record is at most 1 MiB, the longest line `audit verify` reads, and the log refuses a longer one. The agent sets the
 method, the path and the service. Each is cut to 1 KiB in the record, with a marker such as
-`...[cut from 200017 bytes]`. The task sockets refuse a request whose line and headers pass 16 KiB. It gets a 431
+`...[cut from 200017 bytes]`. The path holds the query too, so a target over 1 KiB is only partly recorded. The
+approval request shows all of it. The task sockets refuse a request whose line and headers pass 16 KiB. It gets a 431
 before it reaches the broker, so it leaves no record. If a write fails, the log removes any part of the line that
 reached the file and refuses every later record. Requests then fail until the daemon restarts; the file still verifies,
 so the restart resumes the chain.

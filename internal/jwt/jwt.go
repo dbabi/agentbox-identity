@@ -122,7 +122,8 @@ var (
 	ErrClaims    = errors.New("missing_claims")
 )
 
-// Verify checks the signature first, then the claims, and returns them only if all checks pass.
+// Verify checks the signature first, then the claims. Only a nil error makes the claims safe to act on. Once the
+// signature holds and the claims parse, a failed claim check returns them too, so a caller can log whose token it was.
 func Verify(tok string, keys KeySet, e Expect) (Claims, error) {
 	var c Claims
 	if len(tok) > MaxLen || strings.ContainsAny(tok, "\r\n") {
@@ -162,21 +163,21 @@ func Verify(tok string, keys KeySet, e Expect) (Claims, error) {
 		return Claims{}, ErrMalformed
 	}
 	if c.Jti == "" || c.Task == "" || c.Exp == 0 || c.Sub == "" {
-		return Claims{}, ErrClaims
+		return c, ErrClaims
 	}
 	if c.Iss != e.Iss {
-		return Claims{}, ErrIss
+		return c, ErrIss
 	}
 	if c.Aud != e.Aud {
-		return Claims{}, ErrAud
+		return c, ErrAud
 	}
 	now := e.Now.Unix()
 	lw := int64(e.Leeway / time.Second)
 	if now >= c.Exp+lw {
-		return Claims{}, ErrExpired
+		return c, ErrExpired
 	}
 	if c.Nbf != 0 && now+lw < c.Nbf {
-		return Claims{}, ErrNotYet
+		return c, ErrNotYet
 	}
 	return c, nil
 }

@@ -23,6 +23,10 @@ control API and the stand-in service. Output: [results/checks.txt](../../results
 | Approval: approve, deny, timeout | `TestApproval`, `TestApprovalTimeout`, `TestApprovalOverControl` |
 | Path tricks refused | `TestDenials/traversal`, `TestDenials/encoded_slash`, `TestCleanPath` |
 | Audit names the task; chain detects edits | `TestDenials`, `TestTamperDetected`, `TestChainResumesAcrossOpens` |
+| A refused token with a valid signature, such as another task's expired pass, is logged under its own task | `TestRefusedTokenNamesItsTask`, `TestDenials` |
+| Records and approval requests show the target the service gets: the escaped path and the query, with `&` as itself | `TestApprovalShowsForwardedTarget`, `TestApprovalOverControl` |
+| A request refused before `/svc/<service>` is stripped records the whole target as sent | `TestRefusedRecordsTargetAsSent` |
+| A byte outside ASCII in the query that isn't percent-encoded is refused | `TestDenials/homoglyph_in_query`, `TestDenials/invalid_UTF-8_in_query` |
 | Fail closed when the audit log can't be written | `TestAuditFailureFailsClosed` |
 | `task create`, `approve` and `deny` fail when their record can't be written; `task revoke` still revokes | `TestControlWithLogClosed`, `TestDecisionLoggedFirst` |
 | A response that breaks off, from the service or by a revoke, still gets its `access_done` record | `TestCutResponseLogged` |

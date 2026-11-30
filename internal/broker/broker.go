@@ -11,9 +11,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httputil"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/dbabi/agentbox-identity/internal/approval"
 	"github.com/dbabi/agentbox-identity/internal/audit"
@@ -66,7 +68,7 @@ func (b *Broker) Handler(bound string) http.Handler {
 
 func (b *Broker) serve(w http.ResponseWriter, r *http.Request, bound string, lim *bucket) {
 	start := time.Now()
-	ev := audit.Event{Type: "access", Method: r.Method, Path: r.URL.Path, Task: bound, Socket: bound}
+	ev := audit.Event{Type: "access", Method: r.Method, Path: r.RequestURI, Socket: bound}
 	fail := func(d *denial) {
 		ev.Decision, ev.Reason, ev.Status, ev.DurUS = "deny", d.reason, d.status, time.Since(start).Microseconds()
 		_ = b.Log.Write(ev) // the request is already refused; a log failure can't make it less safe
@@ -89,9 +91,9 @@ func (b *Broker) serve(w http.ResponseWriter, r *http.Request, bound string, lim
 		return
 	}
 	claims, err := b.Auth.Authenticate(tok)
-	if claims.Task != "" {
-		ev.Task, ev.Jti = claims.Task, claims.Jti
-	}
+	// A valid signature names the token's task, even on an expired pass or an access token. Without one, the record
+	// names no task: a forged token must not put a task's name in the log.
+	ev.Task, ev.Jti = claims.Task, claims.Jti
 	if err != nil {
 		fail(deny(http.StatusUnauthorized, err.Error()))
 		return
@@ -101,12 +103,23 @@ func (b *Broker) serve(w http.ResponseWriter, r *http.Request, bound string, lim
 		return
 	}
 	p, err := policy.CleanPath(r.URL)
+	// The approval and the records show the query as sent. A byte outside ASCII could be invisible in them, or pass for
+	// another letter, so it is refused, as it is in a path.
+	if strings.ContainsFunc(r.URL.RawQuery, func(c rune) bool { return c > unicode.MaxASCII }) {
+		err = policy.ErrPath
+	}
 	if err != nil {
 		fail(deny(http.StatusBadRequest, err.Error()))
 		return
 	}
 	svc, rest, ok := splitService(p)
-	ev.Service, ev.Path = svc, rest
+	// out is the target the service gets after its base URL. The records and the approval show it, and the proxy sends
+	// it. Rewrite sets it after ReverseProxy has dropped query parameters that don't parse, so out drops them itself.
+	out := &url.URL{Path: rest, RawQuery: r.URL.RawQuery, ForceQuery: r.URL.ForceQuery}
+	if q, err := url.ParseQuery(out.RawQuery); err != nil {
+		out.RawQuery = q.Encode()
+	}
+	ev.Service, ev.Path = svc, out.RequestURI()
 	base, known := b.Policy.URL(svc)
 	if !ok || !known {
 		fail(deny(http.StatusNotFound, "unknown_service"))
@@ -152,7 +165,7 @@ func (b *Broker) serve(w http.ResponseWriter, r *http.Request, bound string, lim
 	sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 	rp := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.Out.URL.Path, pr.Out.URL.RawPath = rest, ""
+			*pr.Out.URL = *out
 			pr.SetURL(base)
 			pr.Out.Header.Set("Authorization", "Bearer "+at)
 			pr.Out.Header.Del("Cookie")
@@ -167,7 +180,7 @@ func (b *Broker) serve(w http.ResponseWriter, r *http.Request, bound string, lim
 	// panics with http.ErrAbortHandler. So the outcome is logged on the way out, marked cut.
 	cut := true
 	defer func() {
-		done := audit.Event{Type: "access_done", Task: ev.Task, Socket: bound, Jti: ev.Jti, Service: svc, Method: r.Method, Path: rest, Status: sw.status, DurUS: time.Since(start).Microseconds()}
+		done := audit.Event{Type: "access_done", Task: ev.Task, Socket: bound, Jti: ev.Jti, Service: svc, Method: r.Method, Path: ev.Path, Status: sw.status, DurUS: time.Since(start).Microseconds()}
 		if cut {
 			done.Reason = "response_cut"
 		}
