@@ -22,6 +22,10 @@ import (
 // maxSockPath is sun_path's limit on macOS (104) less the NUL; Linux allows 107.
 const maxSockPath = 103
 
+// maxHeader caps a request's line and headers; net/http allows 1 MiB. A broker request needs only a pass (at most
+// jwt.MaxLen bytes) and a short path.
+const maxHeader = 16 << 10
+
 // Server owns the sockets.
 type Server struct {
 	Dir    string
@@ -68,7 +72,7 @@ func Listen(path string) (net.Listener, error) {
 }
 
 func newHTTPServer(h http.Handler) *http.Server {
-	return &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
+	return &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: maxHeader}
 }
 
 // ServeControl serves the control API until l closes.

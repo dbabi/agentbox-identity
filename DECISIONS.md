@@ -70,6 +70,13 @@ written before the request is forwarded; if it can't be written, the request fai
 task; a request whose token names a different task than its socket records both (`task` and `socket`). Limit: dropping
 the tail of the file can't be detected from the file alone; agentbox seals segments for that, which is out of scope here.
 
+A record is at most 1 MiB, the longest line `audit verify` reads, and the log refuses a longer one. The agent sets the
+method, the path and the service. Each is cut to 1 KiB in the record, with a marker such as
+`...[cut from 200017 bytes]`. The task sockets refuse a request whose line and headers pass 16 KiB. It gets a 431
+before it reaches the broker, so it leaves no record. If a write fails, the log removes any part of the line that
+reached the file and refuses every later record. Requests then fail until the daemon restarts; the file still verifies,
+so the restart resumes the chain.
+
 ## 9. Control socket is mode 0600, and the actor is self-asserted
 
 Only the socket's owner can create, approve or revoke. The `actor` in the audit log is the caller's `$USER`, not an

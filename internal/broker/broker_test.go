@@ -337,6 +337,29 @@ func TestApprovalTimeout(t *testing.T) {
 	}
 }
 
+// A request with no token and a 600 KB path is refused. Its record is cut, so the log still verifies and opens.
+func TestLongPathRecordBounded(t *testing.T) {
+	f := newFixture(t)
+	// '<' takes 6 bytes in JSON: uncut, the record would be 1.2 MB, more than verify reads.
+	r := f.do(t, "task_000000000000000000000000T1", "GET", "/svc/notes/notes/"+strings.Repeat("%3C", 200_000), "")
+	if r.code != 401 || r.body["error"] != "no_token" {
+		t.Fatalf("got %+v", r)
+	}
+	recs := records(t, f.logPath) // verifies the chain first
+	want := "/svc/notes/notes/" + strings.Repeat("<", audit.MaxField-17) + "...[cut from 200017 bytes]"
+	if len(recs) != 1 {
+		t.Fatalf("%d records", len(recs))
+	}
+	if recs[0].Path != want {
+		t.Fatalf("path of %d bytes", len(recs[0].Path))
+	}
+	l, err := audit.Open(f.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+}
+
 func TestAuditFailureFailsClosed(t *testing.T) {
 	f := newFixture(t)
 	tok := f.task(t, "task_000000000000000000000000T1", time.Minute, "notes:read")

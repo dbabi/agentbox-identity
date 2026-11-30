@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
 	"io"
@@ -179,6 +180,35 @@ func TestApprovalOverControl(t *testing.T) {
 	if !strings.Contains(string(b), `"type":"approval_decide","task":"task_000000000000000000000000T1"`) || !strings.Contains(string(b), `"actor":"owner"`) {
 		t.Fatalf("audit lacks the decision:\n%s", b)
 	}
+}
+
+// The issue's request: no token and a 600 KB path. The task socket refuses it before the broker, and the log still
+// verifies and opens.
+func TestLongRequestLineRefused(t *testing.T) {
+	e := newEnv(t)
+	cr := e.create(t, "task_000000000000000000000000T1", "notes:read")
+	conn, err := net.Dial("unix", cr.Socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	// The server stops reading at its limit, so the write blocks until the connection closes; read the reply meanwhile.
+	go func() {
+		_, _ = conn.Write([]byte("GET /svc/notes/notes/" + strings.Repeat("%3C", 200_000) + " HTTP/1.1\r\nHost: x\r\n\r\n"))
+	}()
+	if line, err := bufio.NewReader(conn).ReadString('\n'); !strings.HasPrefix(line, "HTTP/1.1 431 ") {
+		t.Fatalf("reply %q, err %v", line, err)
+	}
+	b, _ := os.ReadFile(e.logPath)
+	if n, err := audit.Verify(bytes.NewReader(b)); err != nil || n != 1 {
+		t.Fatalf("verify: n=%d err=%v", n, err)
+	}
+	l, err := audit.Open(e.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
 }
 
 func TestSweepAndBadInput(t *testing.T) {

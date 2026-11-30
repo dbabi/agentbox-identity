@@ -2,11 +2,13 @@ package audit
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 )
 
@@ -89,5 +91,95 @@ func TestConcurrentWrites(t *testing.T) {
 	b, _ := os.ReadFile(p)
 	if n, err := Verify(bytes.NewReader(b)); err != nil || n != 400 {
 		t.Fatalf("n=%d err=%v", n, err)
+	}
+}
+
+// The longest record Write takes still verifies. One byte more is refused, and the log goes on.
+func TestRecordLimit(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "audit.jsonl")
+	l, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	// Reason is not cut. With n bytes of it, the first record is MaxRecord-1 bytes long.
+	b, _ := json.Marshal(Record{Seq: 1, Prev: ZeroHash, Ts: "2006-01-02T15:04:05.000Z", Event: Event{Type: "access", Reason: "x"}})
+	n := MaxRecord - len(b)
+	if err := l.Write(Event{Type: "access", Reason: strings.Repeat("x", n)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Write(Event{Type: "access", Reason: strings.Repeat("x", n+1)}); err == nil {
+		t.Fatal("a record of MaxRecord bytes was written")
+	}
+	if err := l.Write(Event{Type: "access"}); err != nil {
+		t.Fatalf("a short record after the refused one: %v", err)
+	}
+	b, _ = os.ReadFile(p)
+	if n, err := Verify(bytes.NewReader(b)); err != nil || n != 2 {
+		t.Fatalf("n=%d err=%v", n, err)
+	}
+}
+
+func TestRequestFieldsCut(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "audit.jsonl")
+	l, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := Event{Type: "access", Method: strings.Repeat("M", MaxField), Path: strings.Repeat("<", MaxField+1), Service: strings.Repeat("s", 5000)}
+	if err := l.Write(in); err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+	b, _ := os.ReadFile(p)
+	var r Record
+	if err := json.Unmarshal(b, &r); err != nil {
+		t.Fatal(err)
+	}
+	want := Event{Type: "access", Method: in.Method, Path: strings.Repeat("<", MaxField) + "...[cut from 1025 bytes]",
+		Service: strings.Repeat("s", MaxField) + "...[cut from 5000 bytes]"}
+	if r.Event != want {
+		t.Fatalf("got method %d bytes, path %d, service %d", len(r.Method), len(r.Path), len(r.Service))
+	}
+}
+
+// A write that fails part way leaves the file as it was. The log then refuses records until it is opened again.
+func TestFailedWriteTakenBack(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "audit.jsonl")
+	write(t, p, 3)
+	l, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	before, _ := os.ReadFile(p)
+	var lim syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &lim); err != nil {
+		t.Fatal(err)
+	}
+	short := lim
+	short.Cur = uint64(len(before)) + 60 // 60 bytes of the next record get written, then EFBIG (Go ignores SIGXFSZ)
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &short); err != nil {
+		t.Fatal(err)
+	}
+	err = l.Write(Event{Type: "access", Task: "t1", Decision: "allow"})
+	// Restore before any t call: the test's output may go to a file.
+	if rerr := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &lim); rerr != nil {
+		t.Fatal(rerr)
+	}
+	if err == nil {
+		t.Fatal("a write past RLIMIT_FSIZE succeeded")
+	}
+	after, _ := os.ReadFile(p)
+	if n, err := Verify(bytes.NewReader(after)); err != nil || n != 3 || !bytes.Equal(after, before) {
+		t.Fatalf("after the failed write: n=%d err=%v, %d bytes, was %d", n, err, len(after), len(before))
+	}
+	if err := l.Write(Event{Type: "access"}); err == nil {
+		t.Fatal("a record was written after the failed one")
+	}
+	write(t, p, 1) // a restart: Open checks the file and resumes the chain
+	b, _ := os.ReadFile(p)
+	if n, err := Verify(bytes.NewReader(b)); err != nil || n != 4 {
+		t.Fatalf("after reopening: n=%d err=%v", n, err)
 	}
 }
