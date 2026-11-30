@@ -52,7 +52,7 @@ func newEnvIn(t *testing.T, dir string) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := &upstream.Service{Name: "notes", Issuer: a.Issuer, Keys: func() (jwt.KeySet, error) { return a.KeySet(), nil }, Now: time.Now}
+	svc := &upstream.Service{Name: "notes", Issuer: a.Issuer, Keys: func(bool) (jwt.KeySet, error) { return a.KeySet(), nil }, Now: time.Now}
 	up := httptest.NewServer(svc)
 	t.Cleanup(up.Close)
 	pol, err := policy.Load(strings.NewReader(`{"services":{"notes":"` + up.URL + `"},"rules":[

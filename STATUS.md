@@ -21,9 +21,10 @@ Also: socket binding (`wrong_socket`), path traversal refusal, fail closed when 
 detection in the audit chain, audit log rotation, a rate limit on each task socket, a cap of 10 waiting approvals per
 task (`TestApprovalLimit`), a JWT fuzz target, revoke waiting for the requests already forwarded
 (`TestRevokeWithRequestsInFlight`), timeouts and connection caps on every listener (`TestConnCap`,
-`TestDiscoveryLimits`), a registry that keeps only live tasks (`TestRegistryShrinks`), and one daemon per runtime
+`TestDiscoveryLimits`), a registry that keeps only live tasks (`TestRegistryShrinks`), one daemon per runtime
 dir, which must be its user's own, under dirs no other user can change (`TestSecondServeRefused`, `TestDirRefused`,
-`TestDirAboveRefused`).
+`TestDirAboveRefused`), and a stand-in service that takes a restarted daemon's tokens (`TestKeysAfterIssuerRestart`)
+and that no stalled task holds up (`TestStalledTaskHoldsUpNoOther`).
 
 Checks at the last commit: gofmt, `go vet`, `go test -race`, shellcheck, 60 s fuzz ([results/checks.txt](results/checks.txt)).
 Latency: [results/latency.txt](results/latency.txt). Summary: [docs/wiki/Testing-and-Gates.md](docs/wiki/Testing-and-Gates.md).

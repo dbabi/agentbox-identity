@@ -50,6 +50,11 @@ key-confusion bugs. `FuzzVerify` replaces a span of a token it signed and checks
 A new Ed25519 key at every start; never on disk. A restart therefore kills every task: fail closed, and there is no
 key file to steal. Tasks are in memory too, for the same reason. The audit log is the only state on disk.
 
+A service that keeps the issuer's keys must fetch them again after a restart. So the stand-in service fetches them
+again when a token names a key it lacks, as OIDC verifiers do. It fetches at most once a second, so tokens with
+made-up key ids can't flood the issuer. A fetch that fails, as before the daemon listens, is not kept: a request a
+second later tries again.
+
 ## 6. Policy: deny unless a rule matches; one scope per rule
 
 A rule is service + method + path prefix (on segment boundaries) giving one scope, and optionally `approve`. The broker

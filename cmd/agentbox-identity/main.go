@@ -156,7 +156,7 @@ func runUpstream(args []string) error {
 	if err := loopbackOnly(*listen); err != nil {
 		return err
 	}
-	svc := &upstream.Service{Name: *name, Issuer: *issuer, Keys: upstream.FetchKeys(&http.Client{Timeout: 5 * time.Second}, *issuer), Now: time.Now}
+	svc := &upstream.Service{Name: *name, Issuer: *issuer, Keys: upstream.FetchKeys(&http.Client{Timeout: 5 * time.Second}, *issuer, time.Second), Now: time.Now}
 	l, err := net.Listen("tcp", *listen)
 	if err != nil {
 		return err

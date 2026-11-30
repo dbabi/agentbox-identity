@@ -52,7 +52,7 @@ func newFixture(t *testing.T) *fixture {
 		t.Fatal(err)
 	}
 	a.Now = f.clk.now
-	svc := &upstream.Service{Name: "notes", Issuer: a.Issuer, Keys: func() (jwt.KeySet, error) { return a.KeySet(), nil }, Now: f.clk.now}
+	svc := &upstream.Service{Name: "notes", Issuer: a.Issuer, Keys: func(bool) (jwt.KeySet, error) { return a.KeySet(), nil }, Now: f.clk.now}
 	f.up = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		f.upCalled++

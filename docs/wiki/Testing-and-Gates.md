@@ -16,6 +16,8 @@ control API and the stand-in service. Output: [results/checks.txt](../../results
 |---|---|
 | The agent reaches the service with its pass | `TestAllowWithTaskIdentity`, `TestEndToEnd` |
 | The pass is refused by the service itself | `TestTaskTokenUselessAtService`, upstream `TestScopeAndAudience` |
+| The service takes a restarted daemon's tokens and refuses the old one's; it keeps no failed key fetch, and fetches keys at most once per interval | upstream `TestKeysAfterIssuerRestart`, `TestFetchKeys` |
+| A task that stalls its body, or doesn't read its reply, holds up no other task's request at the service | upstream `TestStalledTaskHoldsUpNoOther` |
 | Expired pass | `TestDenials/expired`, `TestExpiryAndRevoke`, `TestLastSecondDenied` |
 | Out of scope | `TestDenials/out_of_scope`, `TestMintAccess` |
 | Pass on another task's socket | `TestDenials/wrong_socket`, `TestEndToEnd` |
