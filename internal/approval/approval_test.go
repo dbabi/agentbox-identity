@@ -3,6 +3,7 @@ package approval
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -158,6 +159,24 @@ func TestIDsNotReusedAfterRestart(t *testing.T) {
 	}
 	if l := q.List(); len(l) != 1 || l[0].ID != id {
 		t.Fatalf("list %+v", l)
+	}
+}
+
+// The CLI checks an id with ValidID before it puts it in a URL, so every id Park makes must pass, and nothing that
+// could change the URL may.
+func TestValidID(t *testing.T) {
+	q := NewQueue()
+	for i := 0; i < 100; i++ {
+		if id, _ := q.Park(Request{Task: "t"}); !ValidID(id) {
+			t.Fatalf("ValidID refuses %q, which Park made", id)
+		}
+	}
+	id := strings.Repeat("A", 26)
+	for _, s := range []string{"", "a1", id[1:], strings.ToLower(id), id[1:] + "1", id[1:] + "=", id + "/approve?", id + "#", id + "%",
+		"%zz", "../" + id, id + "\n"} {
+		if ValidID(s) {
+			t.Errorf("ValidID(%q)", s)
+		}
 	}
 }
 

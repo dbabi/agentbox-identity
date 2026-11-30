@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -32,7 +33,8 @@ const usage = `usage:
   agentbox-identity serve    -dir D -policy P [-listen 127.0.0.1:18180] [-audit F] [-volatile-audit] [-approval-timeout 60s]
   agentbox-identity upstream [-listen 127.0.0.1:18182] [-issuer http://127.0.0.1:18180] [-name notes]
   agentbox-identity task create -dir D [-id task_<ULID>] [-scope S]... [-ttl 5m]
-  agentbox-identity task list|revoke -dir D [ID]
+  agentbox-identity task list -dir D
+  agentbox-identity task revoke -dir D ID
   agentbox-identity approvals -dir D
   agentbox-identity approve|deny -dir D ID
   agentbox-identity agent -socket S METHOD PATH [BODY]     (token from $AGENTBOX_TASK_TOKEN)
@@ -54,10 +56,10 @@ func main() {
 	case "task":
 		err = task(args)
 	case "approvals":
-		err = control(args, "GET", func(string) string { return "/approvals" }, false)
+		err = control(args, "GET", func(string) string { return "/approvals" }, nil)
 	case "approve", "deny":
 		verb := os.Args[1]
-		err = control(args, "POST", func(id string) string { return "/approvals/" + id + "/" + verb }, true)
+		err = control(args, "POST", func(id string) string { return "/approvals/" + id + "/" + verb }, approval.ValidID)
 	case "agent":
 		err = agent(args)
 	case "audit":
@@ -85,6 +87,9 @@ func serve(args []string) error {
 	volatile := fs.Bool("volatile-audit", false, "allow an audit log under /run, which every boot clears")
 	timeout := fs.Duration("approval-timeout", time.Minute, "how long a request waits for a human")
 	_ = fs.Parse(args)
+	if err := extraArgs(fs, 0); err != nil {
+		return err
+	}
 	if *dir == "" || *polPath == "" {
 		return errors.New("-dir and -policy are required")
 	}
@@ -153,6 +158,9 @@ func runUpstream(args []string) error {
 	issuer := fs.String("issuer", "http://127.0.0.1:18180", "issuer URL")
 	name := fs.String("name", "notes", "service name; its audience is svc:NAME")
 	_ = fs.Parse(args)
+	if err := extraArgs(fs, 0); err != nil {
+		return err
+	}
 	if err := loopbackOnly(*listen); err != nil {
 		return err
 	}
@@ -194,6 +202,15 @@ func loopbackOnly(addr string) error {
 	return nil
 }
 
+// extraArgs refuses the arguments left in fs after the first n. Parsing stops at the first argument, so a flag after
+// one is left unread among them.
+func extraArgs(fs *flag.FlagSet, n int) error {
+	if fs.NArg() > n {
+		return fmt.Errorf("unexpected arguments %q", fs.Args()[n:])
+	}
+	return nil
+}
+
 type multi []string
 
 func (m *multi) String() string     { return strings.Join(*m, ",") }
@@ -219,30 +236,47 @@ func task(args []string) error {
 		var scopes multi
 		fs.Var(&scopes, "scope", "scope to grant (repeat)")
 		_ = fs.Parse(args[1:])
+		if err := extraArgs(fs, 0); err != nil {
+			return err
+		}
 		if *id == "" {
 			*id = ids.NewTask()
 		}
 		return post(*dir, "/tasks", server.CreateReq{ID: *id, Scopes: scopes, TTL: *ttl, Actor: actor()})
 	case "list":
-		return control(args[1:], "GET", func(string) string { return "/tasks" }, false)
+		return control(args[1:], "GET", func(string) string { return "/tasks" }, nil)
 	case "revoke":
-		return control(args[1:], "POST", func(id string) string { return "/tasks/" + id + "/revoke" }, true)
+		return control(args[1:], "POST", func(id string) string { return "/tasks/" + id + "/revoke" }, ids.ValidTask)
 	}
 	return fmt.Errorf("unknown task command %q", args[0])
 }
 
-func control(args []string, method string, path func(string) string, needID bool) error {
+// control runs a control command. A command that takes an id checks its form with valid; one that takes none passes
+// nil. An id of another form could reach another route: deny 'ID/approve?' would approve ID. So it is refused, and
+// escaped all the same.
+func control(args []string, method string, path func(string) string, valid func(string) bool) error {
 	fs := flag.NewFlagSet("control", flag.ExitOnError)
 	dir := fs.String("dir", "", "runtime directory")
 	_ = fs.Parse(args)
+	n := 0
+	if valid != nil {
+		n = 1
+	}
+	if err := extraArgs(fs, n); err != nil {
+		return err
+	}
 	id := fs.Arg(0)
-	if needID && id == "" {
+	if valid != nil && id == "" {
 		return errors.New("missing id")
 	}
-	if method == "GET" {
-		return do(*dir, method, path(id), nil)
+	if valid != nil && !valid(id) {
+		return fmt.Errorf("bad id %q", id)
 	}
-	return post(*dir, path(id), server.DecideReq{Actor: actor()})
+	p := path(url.PathEscape(id))
+	if method == "GET" {
+		return do(*dir, method, p, nil)
+	}
+	return post(*dir, p, server.DecideReq{Actor: actor()})
 }
 
 func post(dir, path string, body any) error {
@@ -254,14 +288,23 @@ func do(dir, method, path string, body []byte) error {
 	if dir == "" {
 		return errors.New("-dir is required")
 	}
-	req, _ := http.NewRequest(method, "http://unix"+path, bytes.NewReader(body))
+	req, err := http.NewRequest(method, "http://unix"+path, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
 	resp, err := server.UnixClient(dir + "/svc.sock").Do(req)
 	if err != nil {
 		return err
 	}
 	defer resp.Body.Close()
-	out, _ := io.ReadAll(resp.Body)
-	os.Stdout.Write(out)
+	// Nothing of a reply that breaks off is printed, as in agent.
+	out, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("HTTP %d, reply cut off: %w", resp.StatusCode, err)
+	}
+	if _, err := os.Stdout.Write(out); err != nil { // task create's reply holds the only copy of the pass
+		return err
+	}
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
@@ -272,7 +315,7 @@ func agent(args []string) error {
 	fs := flag.NewFlagSet("agent", flag.ExitOnError)
 	sock := fs.String("socket", "", "the task's broker socket")
 	_ = fs.Parse(args)
-	if *sock == "" || fs.NArg() < 2 {
+	if *sock == "" || fs.NArg() < 2 || fs.NArg() > 3 {
 		return errors.New("agent -socket S METHOD PATH [BODY]")
 	}
 	var body io.Reader
@@ -291,8 +334,14 @@ func agent(args []string) error {
 		return err
 	}
 	defer resp.Body.Close()
-	out, _ := io.ReadAll(resp.Body)
-	fmt.Printf("%d %s", resp.StatusCode, out)
+	// Nothing of a reply that breaks off is printed: its start, such as "200 ", would pass a script's check.
+	out, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("HTTP %d, reply cut off: %w", resp.StatusCode, err)
+	}
+	if _, err := fmt.Printf("%d %s", resp.StatusCode, out); err != nil {
+		return err
+	}
 	if resp.StatusCode >= 300 {
 		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"regexp"
 	"sort"
 	"sync"
 	"time"
@@ -17,6 +18,12 @@ const MaxPerTask = 10
 // maxGone is how many requests the queue remembers once they stopped waiting with no decision, so that a late decision
 // gets the reason.
 const maxGone = 1 << 10
+
+// idForm is the form of the ids Park makes: rand.Text's base32 letters and digits, 26 of them, or more in a later Go.
+var idForm = regexp.MustCompile(`^[A-Z2-7]{26,}$`)
+
+// ValidID reports whether id has the form of the ids Park makes.
+func ValidID(id string) bool { return idForm.MatchString(id) }
 
 // Request describes what is waiting, for the human who decides.
 type Request struct {

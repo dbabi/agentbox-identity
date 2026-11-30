@@ -10,7 +10,8 @@ An Apple M5 Pro Mac, macOS 26, Go 1.26.11. The machine was shared with other vir
 ## Unit and integration tests
 
 `go test -race ./...` covers each package. The end-to-end tests in `internal/server` use real Unix sockets, the
-control API and the stand-in service. Output: [results/checks.txt](../../results/checks.txt).
+control API and the stand-in service. The CLI's tests run it as a process of its own against a real control socket,
+and check its exit code and output. Output: [results/checks.txt](../../results/checks.txt).
 
 | Case | Tests |
 |---|---|
@@ -44,6 +45,7 @@ control API and the stand-in service. Output: [results/checks.txt](../../results
 | A byte outside ASCII in the query that isn't percent-encoded is refused | `TestDenials/homoglyph_in_query`, `TestDenials/invalid_UTF-8_in_query` |
 | Fail closed when the audit log can't be written | `TestAuditFailureFailsClosed` |
 | `task create`, `approve` and `deny` fail when their record can't be written; `task revoke` still revokes | `TestControlWithLogClosed`, `TestDecisionLoggedFirst` |
+| The CLI refuses an id of the wrong form, such as `ID/approve?`, and any argument it doesn't use; it exits 1 when a reply breaks off or can't be written, and prints none of a reply that breaks off | `TestBadIDRefused`, `TestValidID`, `TestExtraArgsRefused`, `TestCutReplyFails`, `TestUnwritableReplyFails` |
 | A response that breaks off, from the service or by a revoke, still gets its `access_done` record | `TestCutResponseLogged` |
 | A 600 KB request or a failed write leaves a log that verifies | `TestLongPathRecordBounded`, `TestLongRequestLineRefused`, `TestRecordLimit`, `TestRequestFieldsCut`, `TestFailedWriteTakenBack` |
 | A task that floods its socket is throttled, and other tasks still get through | `TestFloodThrottled` |

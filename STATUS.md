@@ -23,8 +23,9 @@ task (`TestApprovalLimit`), a JWT fuzz target, revoke waiting for the requests a
 (`TestRevokeWithRequestsInFlight`), timeouts and connection caps on every listener (`TestConnCap`,
 `TestDiscoveryLimits`), a registry that keeps only live tasks (`TestRegistryShrinks`), one daemon per runtime
 dir, which must be its user's own, under dirs no other user can change (`TestSecondServeRefused`, `TestDirRefused`,
-`TestDirAboveRefused`), and a stand-in service that takes a restarted daemon's tokens (`TestKeysAfterIssuerRestart`)
-and that no stalled task holds up (`TestStalledTaskHoldsUpNoOther`).
+`TestDirAboveRefused`), a stand-in service that takes a restarted daemon's tokens (`TestKeysAfterIssuerRestart`)
+and that no stalled task holds up (`TestStalledTaskHoldsUpNoOther`), and a CLI that refuses a malformed id or an
+unused argument, and fails when a reply breaks off (`TestBadIDRefused`, `TestExtraArgsRefused`, `TestCutReplyFails`).
 
 Checks at the last commit: gofmt, `go vet`, `go test -race`, shellcheck, 60 s fuzz ([results/checks.txt](results/checks.txt)).
 Latency: [results/latency.txt](results/latency.txt). Summary: [docs/wiki/Testing-and-Gates.md](docs/wiki/Testing-and-Gates.md).

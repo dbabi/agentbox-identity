@@ -278,3 +278,14 @@ task dir that is still there, since its agent may still hold that dir through it
 socket for a symlink before the socket gets its mode. The mode would then go to the file the link names. So a create
 of that id fails until someone removes the dir. Limit: the daemon never removes a subdir that has entries, so a task
 dir that holds one stays until someone removes it. On a box it uses memory until then, since `/run` is a tmpfs there.
+
+## 18. The CLI checks its arguments and its replies
+
+The CLI checks the form of a task id or an approval id before it puts the id in a control URL. It escapes the id too.
+Without the check, `deny 'ID/approve?'` would send `/approvals/ID/approve?/deny`, which approves ID. Each command also
+refuses any argument it doesn't use. Go's flag parsing stops at the first argument, so a flag after one is refused
+too. Otherwise `task revoke A B` would revoke only A and exit 0.
+
+When a reply breaks off, the CLI prints none of it and exits 1. It also exits 1 when it can't write a reply. So a
+script that checks only for `200 ` at the start of the output still sees a broken reply. The exit code matters most
+for `task create`, whose reply holds the only copy of the pass.
