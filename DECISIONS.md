@@ -150,6 +150,13 @@ authenticated name. In agentbox the control side would sit behind rootd, which k
 A revoked or expired task id can't be created again while the daemon runs, so an old token can never match a new
 grant. The token's `jti` is also checked against the task's.
 
+A task stays in the registry for a minute after it expires or is revoked, so `task list` still shows it. Then the
+sweep drops it and keeps only its id, in 26 bytes. So the registry holds the live tasks and those that ended in the
+last minute, not every task since the daemon started. The pass of a dropped task still fails as `revoked` or
+`expired`, and `task revoke` of it still succeeds. A task keeps its entry while one of its requests is under way, so a
+revoke can still wait for that request. Each second the sweep closes the sockets of expired tasks. It finds them among
+the open sockets, so the lock every request takes is held only to drop ended tasks.
+
 ## 12. Part of the agentbox family
 
 The project is named agentbox-identity and follows agentbox's conventions wherever they exist, so it can drop into a
@@ -212,3 +219,23 @@ refusal after `task_revoke`.
 `task revoke` takes the same lock only to mark the task revoked. So a revoke that races the create of the same task
 either finds no task, or runs after the create and closes the new socket. The wait for the task's requests runs
 outside the lock, so it holds up no create, and no revoke of another task.
+
+## 16. Limits on every listener
+
+The daemon's file descriptors and memory serve every task and the control socket, so no one client may hold them all.
+Without limits, an agent could keep its connections open for good. A local process could hold so many that
+`task revoke` failed.
+
+Each task socket gives a request 1 minute to arrive, body and all. A request that needs approval gets the approval
+timeout instead (see 7). The reply must be done within the approval timeout plus 1 minute of the request, so a slow
+service still has a minute after an approval wait. An agent that stalls a body, or stops reading a reply, loses its
+connection then. A task socket serves at most 32 connections at once: room for a burst of 20 requests and 10 waiting
+approvals. One more is closed before it is read, and the other tasks' sockets are not affected. Request lines and
+headers stop at 16 KiB (see 8).
+
+The discovery listener is open to every local process, not only to the sockets' owner. A connection there gets 5 s to
+send a request and 5 s to take its reply, and is closed after 5 s idle. The listener serves at most 64 connections at
+once, and also stops headers at 16 KiB.
+
+Limit: a reply is cut off once it has run for the approval timeout plus 1 minute. A long stream from a service does
+not fit.

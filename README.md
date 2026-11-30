@@ -108,9 +108,9 @@ You need Go 1.26 on macOS or Linux. Everything listens on 127.0.0.1 or on Unix s
   request is refused. So are `task create`, `approve` and `deny`. `task revoke` still takes effect, and its reply says
   the record is missing. After a failed write the log takes no more records, so requests fail until the daemon
   restarts. At 64 MiB the file moves to a numbered segment, and the chain goes on in a new file.
-- **Control socket.** Create, list and revoke tasks; list, approve and deny parked requests. Mode 0600. Approval ids
-  are random, so an id from before a restart matches no new request. Deciding on a request that timed out, or whose
-  agent hung up, returns 409.
+- **Control socket.** Create, list and revoke tasks; list, approve and deny parked requests. Mode 0600. A task leaves
+  the task list a minute after it expires or is revoked. Approval ids are random, so an id from before a restart
+  matches no new request. Deciding on a request that timed out, or whose agent hung up, returns 409.
 
 ## Architecture
 
@@ -141,13 +141,15 @@ goes to `/var/lib/agentbox-identity` instead, because every boot clears `/run`. 
 | Hiding an access | Every request is logged before it is forwarded; an edited or deleted line breaks the hash chain. |
 | A task floods its socket to fill the disk | Each task socket has a rate limit. A run of refused requests leaves one record. |
 | A task floods the approval list | At most 10 of its requests wait at once. One more gets 429 `approval_limit`. |
+| A task or a local process holds connections open | Each listener closes stalled and idle connections. A task socket serves at most 32 at once. |
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 Limits: removing the last lines of the audit log, or its oldest segments, can't be detected from the files alone. The
 actor named in control records is the caller's own label, not an authenticated name. Revoke waits at most 2 s for
 requests already forwarded to the service. A request still running after that is cut off, and the service may still
-finish it. The design and its tradeoffs are in [DECISIONS.md](DECISIONS.md).
+finish it. A reply is cut off once it has run for the approval timeout plus 1 minute, so long streams don't fit. The
+design and its tradeoffs are in [DECISIONS.md](DECISIONS.md).
 
 ## Testing
 

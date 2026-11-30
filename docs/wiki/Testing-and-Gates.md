@@ -45,6 +45,11 @@ control API and the stand-in service. Output: [results/checks.txt](../../results
 | A response that breaks off, from the service or by a revoke, still gets its `access_done` record | `TestCutResponseLogged` |
 | A 600 KB request or a failed write leaves a log that verifies | `TestLongPathRecordBounded`, `TestLongRequestLineRefused`, `TestRecordLimit`, `TestRequestFieldsCut`, `TestFailedWriteTakenBack` |
 | A task that floods its socket is throttled, and other tasks still get through | `TestFloodThrottled` |
+| A connection that stalls its body or stops reading its reply is closed; a 64 KiB header gets 431 | `TestSlowLorisClosed`, `TestSlowReaderCut`, `TestLongHeaderRefused` |
+| A task socket serves at most 32 connections; another task still gets through, and a revoke at the cap returns | `TestConnCap` |
+| The discovery listener closes idle and stalled connections, refuses a 64 KiB header and caps its connections | `TestDiscoveryLimits` |
+| After 10,000 tasks of one second expire, the registry holds only the live task, and no ended id can be created again | `TestRegistryShrinks`, `TestPrune` |
+| A dropped task's pass still says `revoked`; a task with a request under way keeps its entry | `TestPrune` |
 | Rotation keeps one chain across segments, also once the oldest are moved away or while a check runs | `TestRotation`, `TestVerifyDuringRotation` |
 | The audit log's default is outside `/run`, and `serve` refuses one under it | `TestAuditOutsideRun` |
 | Token parsing: `alg: none`, HS256, unknown or repeated claims, names in another case, forged signature, other spellings | `TestRejects`, `FuzzVerify` |

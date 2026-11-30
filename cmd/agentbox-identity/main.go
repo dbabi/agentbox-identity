@@ -133,7 +133,7 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
-	ds := &http.Server{Handler: a.DiscoveryHandler(), ReadHeaderTimeout: 5 * time.Second}
+	ds := server.Discovery(a.DiscoveryHandler(), 5*time.Second, 64)
 	go func() { _ = ds.Serve(dl) }()
 	go func() {
 		for range time.Tick(time.Second) {

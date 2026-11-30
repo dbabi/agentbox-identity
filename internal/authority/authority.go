@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dbabi/agentbox-identity/internal/ids"
@@ -33,6 +34,7 @@ const (
 	MaxTaskTTL = time.Hour
 	AccessTTL  = 30 * time.Second
 	Leeway     = time.Second
+	Retain     = time.Minute // how long an ended task stays in the registry; Prune then keeps only its id
 )
 
 // Task is one registered task.
@@ -50,17 +52,27 @@ type Authority struct {
 	Issuer string
 	Now    func() time.Time
 
-	signer *jwt.Signer
-	mu     sync.Mutex
-	tasks  map[string]*entry
+	signer  *jwt.Signer
+	mu      sync.Mutex
+	tasks   map[string]*entry // live, or ended less than Retain ago
+	retired map[[26]byte]bool // the ULIDs of the tasks Prune dropped: 26 bytes each, not a whole entry
 }
 
 // entry is a registered task and its requests in progress.
 type entry struct {
 	Task
+	end  time.Time      // when it expired, or was revoked if that came first
 	busy sync.WaitGroup // the requests Enter let in
+	in   atomic.Int32   // how many of them have not left; Prune keeps the entry until none is left
 	ctx  context.Context
 	cut  context.CancelFunc // ends ctx, and with it the context of every request Enter let in
+}
+
+// ulid is the form in which retired keeps a task id: its 26 ULID digits. Other strings can have the same form, so look
+// up only a valid id, such as one CreateTask checked or one in a pass the issuer signed.
+func ulid(id string) (k [26]byte) {
+	copy(k[:], strings.TrimPrefix(id, "task_"))
+	return k
 }
 
 // New makes an authority with a fresh key. issuer is the URL published in tokens and discovery.
@@ -69,7 +81,7 @@ func New(issuer string) (*Authority, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Authority{Issuer: issuer, Now: time.Now, signer: s, tasks: map[string]*entry{}}, nil
+	return &Authority{Issuer: issuer, Now: time.Now, signer: s, tasks: map[string]*entry{}, retired: map[[26]byte]bool{}}, nil
 }
 
 // KeySet is the public verification key set.
@@ -115,16 +127,17 @@ func (a *Authority) CreateTask(id string, scopes []string, ttl time.Duration) (s
 	}
 	sort.Strings(clean)
 	now := a.Now()
-	t := &entry{Task: Task{ID: id, Scopes: clean, Jti: newJti(), Created: now, Expires: now.Add(ttl)}}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if _, ok := a.tasks[id]; ok {
-		return "", Task{}, ErrTaskExists
-	}
+	t := &entry{Task: Task{ID: id, Scopes: clean, Jti: newJti(), Created: now, Expires: now.Add(ttl)}, end: now.Add(ttl)}
+	// The pass doesn't depend on the registry, so it is signed before the lock every request takes.
 	tok, err := a.signer.Sign(jwt.Claims{
 		Iss: a.Issuer, Sub: "task:" + id, Aud: BrokerAudience, Iat: now.Unix(), Nbf: now.Unix(),
 		Exp: t.Expires.Unix(), Jti: t.Jti, Task: id, Scope: strings.Join(clean, " "),
 	})
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if _, ok := a.tasks[id]; ok || a.retired[ulid(id)] {
+		return "", Task{}, ErrTaskExists
+	}
 	if err != nil {
 		return "", Task{}, err
 	}
@@ -137,19 +150,38 @@ func (a *Authority) CreateTask(id string, scopes []string, ttl time.Duration) (s
 }
 
 // Revoke marks a task revoked. Its token fails at the broker from the next check on, and Enter lets in no more of its
-// requests.
+// requests. A task Prune dropped has ended already, so Revoke does nothing and returns nil.
 func (a *Authority) Revoke(id string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	t, ok := a.tasks[id]
 	if !ok {
+		if ValidTaskID(id) && a.retired[ulid(id)] {
+			return nil
+		}
 		return ErrNoTask
 	}
 	t.Revoked = true
+	if now := a.Now(); now.Before(t.end) {
+		t.end = now
+	}
 	return nil
 }
 
-// Tasks lists tasks, by id.
+// Prune drops the tasks that ended over Retain before now from the registry, and keeps only their ids, so CreateTask
+// still refuses them. A task keeps its entry while a request of it is in, since Wait and Drain need it.
+func (a *Authority) Prune(now time.Time) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for id, t := range a.tasks {
+		if now.Sub(t.end) > Retain && t.in.Load() == 0 {
+			delete(a.tasks, id)
+			a.retired[ulid(id)] = true
+		}
+	}
+}
+
+// Tasks lists the tasks in the registry, by id: the live ones, and those that ended less than Retain ago.
 func (a *Authority) Tasks() []Task {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -177,6 +209,8 @@ func (a *Authority) Authenticate(tok string) (jwt.Claims, error) {
 func (a *Authority) live(c jwt.Claims) error {
 	t, ok := a.tasks[c.Task]
 	switch {
+	case !ok && a.retired[ulid(c.Task)]:
+		return ErrRevoked // dropped after its revoke: an expired pass fails before this check
 	case !ok:
 		return ErrNoTask
 	case t.Revoked:
@@ -198,9 +232,10 @@ func (a *Authority) Enter(ctx context.Context, c jwt.Claims) (context.Context, f
 	}
 	t := a.tasks[c.Task]
 	t.busy.Add(1)
+	t.in.Add(1)
 	ctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(t.ctx, cancel)
-	return ctx, func() { stop(); cancel(); t.busy.Done() }, nil
+	return ctx, func() { stop(); cancel(); t.in.Add(-1); t.busy.Done() }, nil
 }
 
 // Wait waits up to d for the requests Enter let in for task id to leave. Call it after Revoke, so that Enter lets in

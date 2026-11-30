@@ -11,8 +11,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/dbabi/agentbox-identity/internal/approval"
@@ -33,10 +35,18 @@ type Server struct {
 	Dir    string
 	Broker *broker.Broker
 
-	grace time.Duration // how long a revoke lets the task's requests already forwarded finish; tests change it
-	ctl   sync.Mutex    // a create holds it throughout, so a revoke that takes it never runs inside one
-	mu    sync.Mutex
-	socks map[string]*http.Server
+	grace   time.Duration // how long a revoke lets the task's requests already forwarded finish; tests change it
+	timeout time.Duration // how long a task socket waits for a request's body, and for the service; tests change it
+	conns   int           // how many connections a task socket serves at once; tests change it
+	ctl     sync.Mutex    // a create holds it throughout, so a revoke that takes it never runs inside one
+	mu      sync.Mutex
+	socks   map[string]sock
+}
+
+// sock is the open socket of a task.
+type sock struct {
+	srv     *http.Server
+	expires time.Time // the task's, so the sweep needs no lock of the authority's
 }
 
 // New prepares dir (mode 0700) and its t/ subdirectory. The layout follows agentbox's brokers: on a box, dir is
@@ -49,7 +59,7 @@ func New(dir string, b *broker.Broker) (*Server, error) {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return nil, err
 	}
-	return &Server{Dir: dir, Broker: b, grace: 2 * time.Second, socks: map[string]*http.Server{}}, nil
+	return &Server{Dir: dir, Broker: b, grace: 2 * time.Second, timeout: time.Minute, conns: 32, socks: map[string]sock{}}, nil
 }
 
 // ControlPath is the control (svc) socket.
@@ -77,6 +87,30 @@ func Listen(path string) (net.Listener, error) {
 
 func newHTTPServer(h http.Handler) *http.Server {
 	return &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: maxHeader}
+}
+
+// connCap returns a ConnState hook that closes a new connection, before reading it, while n others are open. The
+// daemon's file descriptors are the control socket's too, so no one client may hold them all.
+func connCap(n int) func(net.Conn, http.ConnState) {
+	var open atomic.Int64
+	return func(c net.Conn, s http.ConnState) {
+		switch s {
+		case http.StateNew:
+			if open.Add(1) > int64(n) {
+				c.Close()
+			}
+		case http.StateHijacked, http.StateClosed:
+			open.Add(-1)
+		}
+	}
+}
+
+// Discovery returns the server for the issuer's discovery endpoints, h. Any local process can reach it. So it gives a
+// connection timeout to send each request and to take its reply, closes it after timeout idle, and serves at most
+// conns at once.
+func Discovery(h http.Handler, timeout time.Duration, conns int) *http.Server {
+	return &http.Server{Handler: h, ReadHeaderTimeout: timeout, ReadTimeout: timeout, WriteTimeout: timeout,
+		IdleTimeout: timeout, MaxHeaderBytes: maxHeader, ConnState: connCap(conns)}
 }
 
 // ServeControl serves the control API until l closes.
@@ -131,7 +165,7 @@ func (s *Server) ControlHandler() http.Handler {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		path, err := s.openTask(t.ID)
+		path, err := s.openTask(t.ID, t.Expires)
 		if err != nil {
 			_ = b.Auth.Revoke(t.ID)
 			fail(w, http.StatusInternalServerError, err.Error())
@@ -215,7 +249,7 @@ func (s *Server) Revoke(id, actor string) error {
 	return s.Broker.Log.Write(audit.Event{Type: "task_revoke", Task: id, Actor: actor, Reason: fmt.Sprintf("denied %d pending", n)})
 }
 
-func (s *Server) openTask(id string) (string, error) {
+func (s *Server) openTask(id string, expires time.Time) (string, error) {
 	if err := os.Mkdir(filepath.Dir(s.TaskPath(id)), 0o700); err != nil {
 		return "", err
 	}
@@ -225,8 +259,11 @@ func (s *Server) openTask(id string) (string, error) {
 		return "", err
 	}
 	srv := newHTTPServer(s.Broker.Handler(id))
+	// A stalled body or an agent that stops reading frees its connection. The reply may follow an approval wait.
+	srv.ReadTimeout, srv.WriteTimeout = s.timeout, s.Broker.ApprovalTimeout+s.timeout
+	srv.ConnState = connCap(s.conns)
 	s.mu.Lock()
-	s.socks[id] = srv
+	s.socks[id] = sock{srv, expires}
 	s.mu.Unlock()
 	go func() { _ = srv.Serve(l) }()
 	return path, nil
@@ -234,33 +271,37 @@ func (s *Server) openTask(id string) (string, error) {
 
 func (s *Server) closeTask(id string) {
 	s.mu.Lock()
-	srv := s.socks[id]
+	ts, open := s.socks[id]
 	delete(s.socks, id)
 	s.mu.Unlock()
-	if srv != nil {
-		_ = srv.Close()
+	if open {
+		_ = ts.srv.Close()
 		_ = os.RemoveAll(filepath.Dir(s.TaskPath(id)))
 	}
 }
 
 // Sweep closes the sockets of expired tasks, and denies their parked requests, as a revoke does. Their tokens already
-// fail; this only tidies up.
+// fail; this only tidies up. Then it drops from the registry the tasks that ended over authority.Retain ago. It reads
+// the open sockets, not the registry, so the lock every request takes is held only for the drop.
 func (s *Server) Sweep(now time.Time) {
-	for _, t := range s.Broker.Auth.Tasks() {
-		if now.After(t.Expires) {
-			s.mu.Lock()
-			_, open := s.socks[t.ID]
-			s.mu.Unlock()
-			if open {
-				// Closing a socket need not end a parked request: Go's server stops watching a connection once the
-				// agent sends the first byte of another request. An expired task never comes back, so the denial
-				// stays, with no Forget: a request of the task that parks later is denied too.
-				s.Broker.Approvals.DenyTask(t.ID)
-				s.closeTask(t.ID)
-				_ = s.Broker.Log.Write(audit.Event{Type: "task_expire", Task: t.ID})
-			}
+	var expired []string
+	s.mu.Lock()
+	for id, ts := range s.socks {
+		if now.After(ts.expires) {
+			expired = append(expired, id)
 		}
 	}
+	s.mu.Unlock()
+	slices.Sort(expired) // the task_expire records come in id order, as task list shows tasks
+	for _, id := range expired {
+		// Closing a socket need not end a parked request: Go's server stops watching a connection once the agent sends
+		// the first byte of another request. An expired task never comes back, so the denial stays, with no Forget: a
+		// request of the task that parks later is denied too.
+		s.Broker.Approvals.DenyTask(id)
+		s.closeTask(id)
+		_ = s.Broker.Log.Write(audit.Event{Type: "task_expire", Task: id})
+	}
+	s.Broker.Auth.Prune(now)
 }
 
 // Close closes every task socket.

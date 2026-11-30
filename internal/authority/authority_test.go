@@ -181,6 +181,53 @@ func TestDrainAfterRevoke(t *testing.T) {
 	a.Drain("nope") // an unknown task has nothing to drain
 }
 
+// Prune drops a revoked task Retain after its revoke, but not while a request of it is in: a revoke may still wait for
+// that request. A dropped task keeps its id. It can't be created again, its pass still says revoked, and a revoke of it
+// does nothing. A longer string with the same digits is no task.
+func TestPrune(t *testing.T) {
+	a, c := newAuth(t)
+	const t1, t2 = "task_000000000000000000000000T1", "task_000000000000000000000000T2"
+	tok1, _, _ := a.CreateTask(t1, []string{"s"}, time.Hour)
+	tok2, _, _ := a.CreateTask(t2, []string{"s"}, time.Hour)
+	claims, err := a.Authenticate(tok2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, leave, err := a.Enter(context.Background(), claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = a.Revoke(t1)
+	_ = a.Revoke(t2)
+	a.Prune(c.t.Add(Retain))
+	if got := a.Tasks(); len(got) != 2 {
+		t.Fatalf("dropped before Retain: %+v", got)
+	}
+	a.Prune(c.t.Add(Retain + time.Second))
+	if got := a.Tasks(); len(got) != 1 || got[0].ID != t2 {
+		t.Fatalf("after Retain, with a request of %s in: %+v", t2, got)
+	}
+	leave()
+	a.Prune(c.t.Add(Retain + time.Second))
+	if got := a.Tasks(); len(got) != 0 {
+		t.Fatalf("after the request left: %+v", got)
+	}
+	for _, id := range []string{t1, t2} {
+		if _, _, err := a.CreateTask(id, nil, time.Minute); !errors.Is(err, ErrTaskExists) {
+			t.Errorf("%s created again: %v", id, err)
+		}
+		if err := a.Revoke(id); err != nil {
+			t.Errorf("revoke of %s: %v", id, err)
+		}
+	}
+	if _, err := a.Authenticate(tok1); !errors.Is(err, ErrRevoked) {
+		t.Errorf("the pass of a dropped task: %v", err)
+	}
+	if err := a.Revoke(t1 + "0"); !errors.Is(err, ErrNoTask) {
+		t.Errorf("revoke of a longer id: %v", err)
+	}
+}
+
 func TestOtherIssuerRejected(t *testing.T) {
 	a, _ := newAuth(t)
 	b, _ := newAuth(t)

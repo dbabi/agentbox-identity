@@ -183,6 +183,7 @@ func TestRevokeWithRequestsInFlight(t *testing.T) {
 	e.s.grace = 10 * time.Second         // far longer than a request takes, even on a busy machine
 	svc := e.writes(t, time.Millisecond) // each request takes a while, so many are in flight
 	e.s.Broker.Burst = 1 << 20           // 100 agents in a loop are far over the default rate limit
+	e.s.conns = 100                      // and over the default connection cap
 	tr := &http.Transport{MaxIdleConnsPerHost: 100}
 	t.Cleanup(tr.CloseIdleConnections)
 	var returned atomic.Bool
