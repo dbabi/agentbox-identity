@@ -168,6 +168,14 @@ func (a *Authority) Revoke(id string) error {
 	return nil
 }
 
+// Discard drops task id, whose create failed before its pass reached anyone, so the id can be created again. That pass
+// can't come back to life: a new create of the id gets a new jti.
+func (a *Authority) Discard(id string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	delete(a.tasks, id)
+}
+
 // Prune drops the tasks that ended over Retain before now from the registry, and keeps only their ids, so CreateTask
 // still refuses them. A task keeps its entry while a request of it is in, since Wait and Drain need it.
 func (a *Authority) Prune(now time.Time) {

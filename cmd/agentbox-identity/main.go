@@ -103,9 +103,13 @@ func serve(args []string) error {
 	if err != nil {
 		return fmt.Errorf("policy: %w", err)
 	}
-	if err := os.MkdirAll(*dir, 0o700); err != nil {
+	// Before the log and the listeners, so a second daemon on dir stops before it touches them.
+	s, err := server.New(*dir)
+	if err != nil {
 		return err
 	}
+	// Last, after the log is closed: the next daemon on dir can't start while this one may still write to the log.
+	defer s.Release()
 	if err := os.MkdirAll(filepath.Dir(*auditPath), 0o700); err != nil {
 		return fmt.Errorf("audit log %s: %w", *auditPath, err)
 	}
@@ -123,12 +127,8 @@ func serve(args []string) error {
 	if err != nil {
 		return err
 	}
-	b := &broker.Broker{Auth: a, Policy: pol, Approvals: approval.NewQueue(), Log: lg, ApprovalTimeout: *timeout}
-	s, err := server.New(*dir, b)
-	if err != nil {
-		return err
-	}
-	defer s.Close()
+	s.Broker = &broker.Broker{Auth: a, Policy: pol, Approvals: approval.NewQueue(), Log: lg, ApprovalTimeout: *timeout}
+	defer s.Close() // runs before lg.Close: the task sockets stop taking requests before the log closes
 	cl, err := server.Listen(s.ControlPath())
 	if err != nil {
 		return err

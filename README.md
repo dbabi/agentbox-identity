@@ -127,7 +127,10 @@ You need Go 1.26 on macOS or Linux. Everything listens on 127.0.0.1 or on Unix s
 The layout follows agentbox's brokers. On a box, the runtime directory would be `/run/agentbox-identity`, each task's
 socket `t/<task>/identity.sock`, and the control socket the one rootd uses to register and revoke tasks. The audit log
 goes to `/var/lib/agentbox-identity` instead, because every boot clears `/run`. The daemon refuses an audit log under
-`/run` unless it is given `-volatile-audit`.
+`/run` unless it is given `-volatile-audit`. The runtime directory must belong to the daemon's user, and no one else
+may open it. Each directory above it must belong to root or that user. If others can write to one, it needs the sticky
+bit, as `/tmp` has, so they can't rename what is in it. The daemon refuses any other directory rather than change it.
+A second daemon on the same directory exits before it touches a socket or the log.
 
 ## Security model
 
@@ -142,6 +145,8 @@ goes to `/var/lib/agentbox-identity` instead, because every boot clears `/run`. 
 | A task floods its socket to fill the disk | Each task socket has a rate limit. A run of refused requests leaves one record. |
 | A task floods the approval list | At most 10 of its requests wait at once. One more gets 429 `approval_limit`. |
 | A task or a local process holds connections open | Each listener closes stalled and idle connections. A task socket serves at most 32 at once. |
+| A task fills its socket's directory to stall its revoke | The daemon removes at most 100 entries there, and follows no link out of it. |
+| Another user prepares or swaps the runtime directory | The daemon refuses a directory it doesn't own, one that others can open, and one that others could rename. |
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 

@@ -15,12 +15,14 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/dbabi/agentbox-identity/internal/approval"
 	"github.com/dbabi/agentbox-identity/internal/audit"
 	"github.com/dbabi/agentbox-identity/internal/authority"
 	"github.com/dbabi/agentbox-identity/internal/broker"
+	"github.com/dbabi/agentbox-identity/internal/ids"
 )
 
 // maxSockPath is sun_path's limit on macOS (104) less the NUL; Linux allows 107.
@@ -30,14 +32,19 @@ const maxSockPath = 103
 // jwt.MaxLen bytes) and a short path.
 const maxHeader = 16 << 10
 
+// maxDirEntries bounds what removing a task dir deletes. The task's agent can make entries in the dir through its
+// mount, and a revoke, the sweep or a start must not wait on them.
+const maxDirEntries = 100
+
 // Server owns the sockets.
 type Server struct {
-	Dir    string
+	Dir    string // absolute
 	Broker *broker.Broker
 
 	grace   time.Duration // how long a revoke lets the task's requests already forwarded finish; tests change it
 	timeout time.Duration // how long a task socket waits for a request's body, and for the service; tests change it
 	conns   int           // how many connections a task socket serves at once; tests change it
+	lock    *os.File      // Dir itself: its flock keeps a second daemon out of Dir
 	ctl     sync.Mutex    // a create holds it throughout, so a revoke that takes it never runs inside one
 	mu      sync.Mutex
 	socks   map[string]sock
@@ -49,17 +56,105 @@ type sock struct {
 	expires time.Time // the task's, so the sweep needs no lock of the authority's
 }
 
-// New prepares dir (mode 0700) and its t/ subdirectory. The layout follows agentbox's brokers: on a box, dir is
-// /run/agentbox-identity, the control socket is the svc socket rootd uses to register and revoke tasks, and each task
-// gets t/<task>/identity.sock, the only path its container sees.
-func New(dir string, b *broker.Broker) (*Server, error) {
-	if err := os.MkdirAll(filepath.Join(dir, "t"), 0o711); err != nil {
+// New takes dir for one daemon. It makes dir (mode 0700) and its t/ subdirectory if they are missing. It refuses a dir
+// that another user could open or swap, as checkDir says. New locks dir until Release, so a second daemon on it fails
+// here. It then removes the task dirs that a killed daemon left in t/. Set Broker before serving. The layout follows
+// agentbox's brokers: on a box, dir is /run/agentbox-identity, the control socket is the svc socket rootd uses to
+// register and revoke tasks, and each task gets t/<task>/identity.sock, the only path its container sees.
+func New(dir string) (*Server, error) {
+	dir, err := filepath.Abs(dir) // a create's reply names the socket for clients in other dirs too
+	if err != nil {
 		return nil, err
 	}
-	if err := os.Chmod(dir, 0o700); err != nil {
+	s := &Server{Dir: dir, grace: 2 * time.Second, timeout: time.Minute, conns: 32, socks: map[string]sock{}}
+	if p := s.TaskPath(ids.NewTask()); len(p) > maxSockPath { // every task id has the same length
+		return nil, fmt.Errorf("dir %s is too long: its task sockets would be %d bytes, over the %d-byte limit", dir, len(p), maxSockPath)
+	}
+	// Never chmod dir to make it fit: given /tmp or /run by mistake, a daemon run as root would shut out every other
+	// user.
+	if err := checkDir(dir); err != nil {
 		return nil, err
 	}
-	return &Server{Dir: dir, Broker: b, grace: 2 * time.Second, timeout: time.Minute, conns: 32, socks: map[string]sock{}}, nil
+	t := filepath.Join(dir, "t")
+	if err := os.MkdirAll(t, 0o711); err != nil {
+		return nil, err
+	}
+	// The lock is on dir itself, not on a file in it that could be removed. The kernel drops a flock when its holder
+	// dies, so a daemon that was killed leaves no lock behind.
+	if s.lock, err = os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0); err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(s.lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		s.lock.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, fmt.Errorf("dir %s is in use by another agentbox-identity serve", dir)
+		}
+		return nil, err
+	}
+	// The lock is ours, so each task dir in t/ is one a killed daemon left: no one serves its socket.
+	left, _ := os.ReadDir(t)
+	for _, e := range left {
+		if authority.ValidTaskID(e.Name()) { // anything else in t/ is not the daemon's
+			removeTaskDir(filepath.Join(t, e.Name()))
+		}
+	}
+	return s, nil
+}
+
+// checkDir makes dir, and each dir above it that is missing, with mode 0700. It refuses dir unless only the daemon's
+// user can open it, and only that user and root can swap it. dir must be the user's own directory, not a symlink, with
+// no access for group and others: Listen sets a socket's mode only after it makes the socket. Each dir and symlink on
+// the way must belong to root or the user. A dir that others can write to needs the sticky bit, as /tmp has, so that
+// they can't rename what is in it. checkDir walks the path one name at a time, as the kernel does, and follows each
+// symlink itself, so the dirs a symlink leads through are checked too. It checks a dir before it makes anything in it.
+func checkDir(dir string) error {
+	euid := os.Geteuid()
+	p, rest := "/", strings.Split(dir, "/")[1:] // dir is absolute and clean
+	for hops := 0; ; {
+		fi, err := os.Lstat(p)
+		// The dir above passed. If another user makes p first, in a dir with the sticky bit, the checks below refuse it.
+		if errors.Is(err, os.ErrNotExist) {
+			if err = os.Mkdir(p, 0o700); err == nil || errors.Is(err, os.ErrExist) {
+				fi, err = os.Lstat(p)
+			}
+		}
+		if err != nil {
+			return err
+		}
+		uid := int(fi.Sys().(*syscall.Stat_t).Uid)
+		if len(rest) == 0 {
+			switch {
+			case !fi.IsDir():
+				return fmt.Errorf("dir %s is %v, not a directory", dir, fi.Mode())
+			case uid != euid:
+				return fmt.Errorf("dir %s belongs to uid %d: use a directory of uid %d", dir, uid, euid)
+			case fi.Mode().Perm()&0o077 != 0:
+				return fmt.Errorf("dir %s is %v: group and others must have no access to it", dir, fi.Mode())
+			}
+			return nil
+		}
+		if (uid != 0 && uid != euid) || (fi.IsDir() && fi.Mode().Perm()&0o022 != 0 && fi.Mode()&os.ModeSticky == 0) {
+			return fmt.Errorf("dir %s is under %s, which is %v, of uid %d: another user could swap it", dir, p, fi.Mode(), uid)
+		}
+		switch {
+		case fi.Mode()&os.ModeSymlink != 0: // go on with the names in the link, from the dir it is in, or from /
+			if hops++; hops > 40 {
+				return fmt.Errorf("dir %s: %w", dir, syscall.ELOOP)
+			}
+			to, err := os.Readlink(p)
+			if err != nil {
+				return err
+			}
+			if p = filepath.Dir(p); filepath.IsAbs(to) {
+				p = "/"
+			}
+			rest = append(strings.Split(to, "/"), rest...)
+		case !fi.IsDir():
+			return fmt.Errorf("dir %s is under %s, which is %v, not a directory", dir, p, fi.Mode())
+		default: // p holds no symlink, so a .. from it is its parent
+			p, rest = filepath.Join(p, rest[0]), rest[1:]
+		}
+	}
 }
 
 // ControlPath is the control (svc) socket.
@@ -68,7 +163,8 @@ func (s *Server) ControlPath() string { return filepath.Join(s.Dir, "svc.sock") 
 // TaskPath is the broker socket of one task.
 func (s *Server) TaskPath(id string) string { return filepath.Join(s.Dir, "t", id, "identity.sock") }
 
-// Listen opens a Unix socket at path with mode 0600, replacing a stale one.
+// Listen opens a Unix socket at path with mode 0600, replacing a stale one. The mode comes just after the socket, so
+// path's dir must keep others out.
 func Listen(path string) (net.Listener, error) {
 	if len(path) > maxSockPath {
 		return nil, fmt.Errorf("socket path too long (%d > %d): %s", len(path), maxSockPath, path)
@@ -165,15 +261,16 @@ func (s *Server) ControlHandler() http.Handler {
 			fail(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		// Nobody holds the pass yet, so on a failure below, discarding the task undoes the create, and frees the id.
 		path, err := s.openTask(t.ID, t.Expires)
 		if err != nil {
-			_ = b.Auth.Revoke(t.ID)
+			b.Auth.Discard(t.ID)
 			fail(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		// A grant that can't be logged doesn't happen. Nobody holds the pass yet, so revoking the task undoes it.
+		// A grant that can't be logged doesn't happen.
 		if err := b.Log.Write(audit.Event{Type: "task_create", Task: t.ID, Jti: t.Jti, Scope: strings.Join(t.Scopes, " "), Actor: req.Actor}); err != nil {
-			_ = b.Auth.Revoke(t.ID)
+			b.Auth.Discard(t.ID)
 			s.closeTask(t.ID)
 			fail(w, http.StatusServiceUnavailable, err.Error())
 			return
@@ -250,12 +347,15 @@ func (s *Server) Revoke(id, actor string) error {
 }
 
 func (s *Server) openTask(id string, expires time.Time) (string, error) {
-	if err := os.Mkdir(filepath.Dir(s.TaskPath(id)), 0o700); err != nil {
+	path := s.TaskPath(id)
+	// Never in a dir that is still there, one New could not empty: the task's agent may hold it through its mount, and
+	// swap a symlink in for the socket before Listen sets the socket's mode by path.
+	if err := os.Mkdir(filepath.Dir(path), 0o700); err != nil {
 		return "", err
 	}
-	path := s.TaskPath(id)
 	l, err := Listen(path)
 	if err != nil {
+		_ = os.Remove(filepath.Dir(path)) // so a failed create leaves no dir
 		return "", err
 	}
 	srv := newHTTPServer(s.Broker.Handler(id))
@@ -276,8 +376,22 @@ func (s *Server) closeTask(id string) {
 	s.mu.Unlock()
 	if open {
 		_ = ts.srv.Close()
-		_ = os.RemoveAll(filepath.Dir(s.TaskPath(id)))
+		removeTaskDir(filepath.Dir(s.TaskPath(id)))
 	}
+}
+
+// removeTaskDir removes the task dir at path and up to maxDirEntries entries in it. It leaves the dir if more are
+// left, such as a dir with entries of its own. It follows no symlink: unlink and rmdir act on a link itself, and it
+// lists only the task dir, which the agent can't replace.
+func removeTaskDir(path string) {
+	if f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0); err == nil {
+		names, _ := f.Readdirnames(maxDirEntries)
+		f.Close()
+		for _, n := range names {
+			_ = os.Remove(filepath.Join(path, n))
+		}
+	}
+	_ = os.Remove(path)
 }
 
 // Sweep closes the sockets of expired tasks, and denies their parked requests, as a revoke does. Their tokens already
@@ -316,6 +430,9 @@ func (s *Server) Close() {
 		s.closeTask(id)
 	}
 }
+
+// Release lets another daemon take Dir. serve calls it last, after Close and after its log is closed.
+func (s *Server) Release() { _ = s.lock.Close() }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16))

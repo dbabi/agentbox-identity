@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/dbabi/agentbox-identity/internal/audit"
 	"github.com/dbabi/agentbox-identity/internal/jwt"
 	"github.com/dbabi/agentbox-identity/internal/server"
 )
@@ -86,6 +88,98 @@ func TestServeIssuerIsBoundPort(t *testing.T) {
 	resp.Body.Close()
 	if d["issuer"] != c.Iss || d["jwks_uri"] != c.Iss+"/jwks.json" {
 		t.Fatalf("discovery %v, pass issuer %s", d, c.Iss)
+	}
+}
+
+// A second serve on the dir of one that runs exits at once, before it touches a socket or the log. The first keeps its
+// control socket and its task's socket, which still takes the task's pass, and its log holds only its own records.
+func TestSecondServeRefused(t *testing.T) {
+	dir, err := os.MkdirTemp("/tmp", "agent-identity-test-") // t.TempDir is too long for sun_path on macOS
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	args := []string{"-dir", dir, "-policy", "../../config/policy.json", "-listen", "127.0.0.1:0", "-audit", dir + "/audit.jsonl"}
+	done := make(chan error, 1)
+	go func() { done <- serve(args) }()
+	ctl := server.UnixClient(dir + "/svc.sock")
+	for i := 0; ; i++ {
+		resp, err := ctl.Get("http://unix/tasks")
+		if err == nil {
+			resp.Body.Close()
+			break
+		}
+		if i == 250 {
+			t.Fatal(err)
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("serve: %v", err)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	t.Cleanup(func() { // the first serve is in ServeControl, so its signal handler is set
+		p, _ := os.FindProcess(os.Getpid())
+		_ = p.Signal(os.Interrupt)
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	body, _ := json.Marshal(server.CreateReq{ID: "task_000000000000000000000000T1", TTL: "1m"})
+	resp, err := ctl.Post("http://unix/tasks", "application/json", bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cr server.CreateResp
+	_ = json.NewDecoder(resp.Body).Decode(&cr)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("create: %d", resp.StatusCode)
+	}
+	socks := []string{dir + "/svc.sock", cr.Socket}
+	var before []os.FileInfo
+	for _, p := range socks {
+		fi, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before = append(before, fi)
+	}
+	second := make(chan error, 1)
+	go func() { second <- serve(args) }()
+	select {
+	case err := <-second:
+		if err == nil || !strings.Contains(err.Error(), "in use") {
+			t.Fatalf("the second serve: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the second serve runs")
+	}
+	for i, p := range socks {
+		if fi, err := os.Stat(p); err != nil || !os.SameFile(fi, before[i]) {
+			t.Fatalf("%s was replaced: %v", p, err)
+		}
+	}
+	// The task's socket still takes its pass: a path that no rule allows gets 403 no_rule, not 401.
+	req, _ := http.NewRequest("GET", "http://unix/svc/notes/elsewhere", nil)
+	req.Header.Set("Authorization", "Bearer "+cr.Token)
+	if resp, err = server.UnixClient(cr.Socket).Do(req); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(b), "no_rule") {
+		t.Fatalf("the task's socket: %d %s", resp.StatusCode, b)
+	}
+	if resp, err = ctl.Post("http://unix/tasks/"+cr.Task+"/revoke", "application/json", strings.NewReader("{}")); err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("revoke: %d", resp.StatusCode)
+	}
+	if first, last, err := audit.VerifyFile(dir + "/audit.jsonl"); err != nil || first != 1 || last != 3 {
+		t.Fatalf("log: records %d to %d, %v", first, last, err)
 	}
 }
 

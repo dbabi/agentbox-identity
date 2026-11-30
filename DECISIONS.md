@@ -102,7 +102,7 @@ pass or an access token. A token without a valid signature names no task, so a f
 the log. Limit: dropping the tail of the file can't be detected from the file alone; agentbox seals segments for that,
 which is out of scope here.
 
-Control actions follow the same rule. When its record can't be written, `task create` fails and revokes the new task.
+Control actions follow the same rule. When its record can't be written, `task create` fails and drops the new task.
 `approve` and `deny` fail too, and the request stays parked. The decision is logged before the waiting request hears of
 it. `task revoke` always takes effect: the task is revoked first. If its record then can't be written, the reply still
 reports the revoke and gives the error in `audit_error`.
@@ -148,7 +148,8 @@ authenticated name. In agentbox the control side would sit behind rootd, which k
 ## 11. Task ids are never reused
 
 A revoked or expired task id can't be created again while the daemon runs, so an old token can never match a new
-grant. The token's `jti` is also checked against the task's.
+grant. The token's `jti` is also checked against the task's. A create that fails, because its socket or its record
+can't be made, drops its task instead. No one got that pass, so the id can be created again.
 
 A task stays in the registry for a minute after it expires or is revoked, so `task list` still shows it. Then the
 sweep drops it and keeps only its id, in 26 bytes. So the registry holds the live tasks and those that ended in the
@@ -239,3 +240,36 @@ once, and also stops headers at 16 KiB.
 
 Limit: a reply is cut off once it has run for the approval timeout plus 1 minute. A long stream from a service does
 not fit.
+
+## 17. One daemon owns its runtime dir
+
+The runtime dir holds the control socket and every task's socket. So `serve` locks it, with `flock` on the dir itself,
+before it opens the log or a socket. A second `serve` on the same dir fails there and exits. Without the lock, it
+would unlink the first one's `svc.sock`, and `task revoke` could no longer reach the first one. The lock is not on a
+file in the dir, so removing files there can't free it. The kernel drops the lock when its holder dies, so a killed
+daemon leaves no lock to clear. At shutdown the daemon closes its task sockets, then its log, and frees the dir last.
+So a daemon that follows on the same dir and log can't write to the log while the old one still does. Limit: nothing
+locks the audit log itself. Two daemons on different dirs but one `-audit` both write to it, and break its chain.
+
+The dir must belong to the daemon's user, and group and others must have no access to it. It must not be a symlink.
+Each dir above it must belong to root or that user. One that others can write to must have the sticky bit, as `/tmp`
+has, so they can't rename what is in it. A symlink on the way must belong to root or that user too. `serve` walks the
+path one name at a time and follows each symlink itself, so it also checks the dirs a symlink leads through. It checks
+each dir before it makes anything in it. So it refuses any other dir, makes nothing under one it refuses, and changes
+nothing in it. Setting the mode itself would turn a slip such as `-dir /tmp`, run as root, into a host where other
+users lose `/tmp`. A dir that another user made, or could rename, would let that user swap the sockets in it. A new
+socket gets mode 0600 only just after it is made, so others must not reach the dir at all. A dir that `serve` makes
+itself is mode 0700, as is each missing dir above it.
+
+`serve` makes `-dir` absolute, so the socket a create names works from any working dir. At start it checks that a
+task socket fits in the 103 bytes that macOS allows for a socket path. That limits `-dir` to 55 bytes, and a longer one
+fails at start, not at each create. Then `serve` removes the task dirs that a killed daemon left in `t/`, so their ids
+can be created again.
+
+A task's agent can write in its dir through its mount. So removing the dir, at revoke, expiry, shutdown or start,
+deletes at most 100 entries and doesn't descend into dirs. Unlink and rmdir act on a symlink itself, so nothing outside
+the dir is touched. A dir with more in it stays, and the agent can't make a revoke wait on it. A create never uses a
+task dir that is still there, since its agent may still hold that dir through its mount. The agent could swap the new
+socket for a symlink before the socket gets its mode. The mode would then go to the file the link names. So a create
+of that id fails until someone removes the dir. Limit: the daemon never removes a subdir that has entries, so a task
+dir that holds one stays until someone removes it. On a box it uses memory until then, since `/run` is a tmpfs there.

@@ -52,6 +52,15 @@ control API and the stand-in service. Output: [results/checks.txt](../../results
 | A dropped task's pass still says `revoked`; a task with a request under way keeps its entry | `TestPrune` |
 | Rotation keeps one chain across segments, also once the oldest are moved away or while a check runs | `TestRotation`, `TestVerifyDuringRotation` |
 | The audit log's default is outside `/run`, and `serve` refuses one under it | `TestAuditOutsideRun` |
+| A second `serve` on a dir in use exits before it touches a socket or the log; the first keeps its sockets, and its task's pass still works | `TestSecondServeRefused` |
+| The lock is on the dir itself: removing the files in it doesn't free it, and a release does | `TestDirLocked` |
+| A runtime dir of another user, one that others can open, or a symlink, is refused; none is chmodded | `TestDirRefused` |
+| A runtime dir inside a dir that others can write to with no sticky bit is refused and not made, also through a symlink, or through a link in that dir that points out of it | `TestDirAboveRefused` |
+| A runtime dir too long for its task sockets fails at start; a relative one is made absolute | `TestLongDirRefused`, `TestRelativeDir` |
+| Task dirs that a killed daemon left are removed at start, with no symlink in them followed; one too full to remove stays | `TestStaleTaskDirsRemoved` |
+| A create that fails leaves no task, so its id can be created again | `TestFailedCreateFreesID`, `TestControlWithLogClosed` |
+| A create fails on a task dir that is still there, so a symlink its agent swaps in for the socket changes no file's mode | `TestFailedCreateFreesID` |
+| A revoke removes at most 100 entries that an agent planted in its dir, enters no tree, and follows no symlink | `TestRevokeWithPlantedDir` |
 | Token parsing: `alg: none`, HS256, unknown or repeated claims, names in another case, forged signature, other spellings | `TestRejects`, `FuzzVerify` |
 
 `FuzzVerify` replaces one span of a token it signed with up to 16 bytes the fuzzer picks. It fails if `Verify` accepts

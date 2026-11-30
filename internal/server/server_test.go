@@ -31,12 +31,23 @@ type env struct {
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	// t.TempDir is too long for sun_path on macOS.
+	return newEnvIn(t, tempDir(t))
+}
+
+// tempDir makes a dir for one test, removed after it. t.TempDir is too long for sun_path on macOS.
+func tempDir(t *testing.T) string {
+	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "agent-identity-test-")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
+	return dir
+}
+
+// newEnvIn is newEnv on dir, which the test may fill first, as a daemon that died would leave it.
+func newEnvIn(t *testing.T, dir string) *env {
+	t.Helper()
 	a, err := authority.New("http://127.0.0.1:18180")
 	if err != nil {
 		t.Fatal(err)
@@ -55,17 +66,17 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &broker.Broker{Auth: a, Policy: pol, Approvals: approval.NewQueue(), Log: lg, ApprovalTimeout: 5 * time.Second}
-	s, err := New(dir, b)
+	s, err := New(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	s.Broker = &broker.Broker{Auth: a, Policy: pol, Approvals: approval.NewQueue(), Log: lg, ApprovalTimeout: 5 * time.Second}
 	l, err := Listen(s.ControlPath())
 	if err != nil {
 		t.Fatal(err)
 	}
 	go func() { _ = s.ServeControl(l) }()
-	t.Cleanup(func() { l.Close(); s.Close(); lg.Close() })
+	t.Cleanup(func() { l.Close(); s.Close(); lg.Close(); s.Release() })
 	return &env{s: s, ctl: UnixClient(s.ControlPath()), logPath: logPath}
 }
 
@@ -185,7 +196,7 @@ func TestApprovalOverControl(t *testing.T) {
 	}
 }
 
-// With the audit log closed, a create is refused and leaves no live task, an approval is refused and its request stays
+// With the audit log closed, a create is refused and leaves no task, an approval is refused and its request stays
 // parked, and a revoke still revokes, with a reply that says its record is missing.
 func TestControlWithLogClosed(t *testing.T) {
 	e := newEnv(t)
@@ -240,7 +251,7 @@ func TestControlWithLogClosed(t *testing.T) {
 	var tasks []authority.Task
 	_, b = call(t, e.ctl, "GET", "/tasks", "", nil)
 	_ = json.Unmarshal(b, &tasks)
-	if len(tasks) != 2 || !tasks[0].Revoked || !tasks[1].Revoked {
+	if len(tasks) != 1 || tasks[0].ID != t0.Task || !tasks[0].Revoked {
 		t.Errorf("tasks: %s", b)
 	}
 }
