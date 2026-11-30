@@ -26,7 +26,10 @@ control API and the stand-in service. Output: [results/checks.txt](../../results
 | Fail closed when the audit log can't be written | `TestAuditFailureFailsClosed` |
 | Token parsing: `alg: none`, HS256, unknown claims, forged signature, other spellings | `TestRejects`, `FuzzVerify` |
 
-`FuzzVerify` ran for 60 seconds, about 13 million inputs. It found no input it accepts other than the token it signed.
+`FuzzVerify` replaces one span of a token it signed with up to 16 bytes the fuzzer picks. It fails if `Verify` accepts
+the result. No change outside the signature segment passes the signature check, so the payload parsing and the claim
+checks are not fuzzed. The 60 s run in [results/checks.txt](../../results/checks.txt) failed after 0.67 s: `Verify`
+accepted an LF in the signature segment, the bug reported in #32.
 
 ## Demo
 

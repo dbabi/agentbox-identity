@@ -24,10 +24,11 @@ jobs:
       - run: go vet ./...
       # the broker and server serve each connection on its own goroutine; -count=1, so a cached pass is not a run
       - run: go test -race -count=1 ./...
-      - name: fuzz the token parser
-        run: go test -run XXX -fuzz FuzzVerify -fuzztime 60s ./internal/jwt/
       - name: end-to-end demo
         run: scripts/demo.sh
+      # last, so a fuzz finding does not skip the demo
+      - name: fuzz the token parser
+        run: go test -run XXX -fuzz FuzzVerify -fuzztime 60s ./internal/jwt/
   # the ruleset requires a check named test; this one passes only if every unit leg passed
   test:
     needs: unit

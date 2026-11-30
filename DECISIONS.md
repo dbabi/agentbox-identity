@@ -40,8 +40,8 @@ Order of checks: signature, issuer, audience and expiry first, then revoked, the
 
 About 200 lines on `crypto/ed25519`. It accepts one algorithm, one header shape, one audience, known claims only
 (unknown fields are rejected), and strict base64 so one token has exactly one spelling. A general JWT library would
-bring algorithm agility, the source of the classic `alg: none` and key-confusion bugs. A 60 s fuzz run found no token
-it accepts other than the one it signed (`results/checks.txt`).
+bring algorithm agility, the source of the classic `alg: none` and key-confusion bugs. `FuzzVerify` replaces a span of
+a token it signed and checks that `Verify` refuses the result.
 
 ## 5. The signing key lives only in memory
 

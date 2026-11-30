@@ -20,7 +20,7 @@ Every item below has a test, and the demo runs them all against the real binary 
 Also: socket binding (`wrong_socket`), path traversal refusal, fail closed when the audit log can't be written, tamper
 detection in the audit chain, a JWT fuzz target.
 
-Checks at the last commit: gofmt, `go vet`, `go test -race`, shellcheck, 60 s fuzz ([results/checks.txt](results/checks.txt)).
+Checks at the last commit: gofmt, `go vet`, `go test -race`, shellcheck ([results/checks.txt](results/checks.txt)).
 Latency: [results/latency.txt](results/latency.txt). Summary: [docs/wiki/Testing-and-Gates.md](docs/wiki/Testing-and-Gates.md).
 Art: `python3 -I art/build.py` (banner, social preview, badge pose).
 

@@ -196,28 +196,28 @@ func TestDenials(t *testing.T) {
 		{"encoded slash", "task_00000000000000000000READER", "GET", "/svc/notes/notes%2F..%2Fadmin", read, 400, "bad_path"},
 	}
 	for _, c := range cases {
+		// Each case checks only its own record, so it also passes when run alone: the docs cite cases by name.
 		t.Run(c.name, func(t *testing.T) {
+			n := len(records(t, f.logPath))
 			r := f.do(t, c.bound, c.method, c.path, c.tok)
 			if r.code != c.code || r.body["error"] != c.reason {
 				t.Fatalf("got %d %v, want %d %s", r.code, r.body, c.code, c.reason)
+			}
+			recs := records(t, f.logPath)
+			if len(recs) != n+1 {
+				t.Fatalf("%d records for one request", len(recs)-n)
+			}
+			want := c.bound
+			if c.reason == "wrong_socket" {
+				want = "task_00000000000000000000READER" // the task the token names
+			}
+			if rec := recs[n]; rec.Decision != "deny" || rec.Reason != c.reason || rec.Task != want || rec.Socket != c.bound {
+				t.Errorf("record: %+v", rec)
 			}
 		})
 	}
 	if n := f.calls(); n != 0 {
 		t.Fatalf("upstream called %d times on denied requests", n)
-	}
-	recs := records(t, f.logPath)
-	if len(recs) != len(cases) {
-		t.Fatalf("%d records for %d requests", len(recs), len(cases))
-	}
-	for i, rec := range recs {
-		want := cases[i].bound
-		if cases[i].reason == "wrong_socket" {
-			want = "task_00000000000000000000READER" // the task the token names
-		}
-		if rec.Decision != "deny" || rec.Reason != cases[i].reason || rec.Task != want || rec.Socket != cases[i].bound {
-			t.Errorf("record %d: %+v", i, rec)
-		}
 	}
 }
 

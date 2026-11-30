@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs every v0 case against the real binaries on this machine: the daemon, the stand-in service and the sample agent.
-# Usage: scripts/demo.sh [results-file]. Listeners: 127.0.0.1:18180 (issuer) and 127.0.0.1:18182 (service).
+# Usage: scripts/demo.sh. Listeners: 127.0.0.1:18180 (issuer) and 127.0.0.1:18182 (service).
 set -euo pipefail
+[ $# -eq 0 ] || { echo 'usage: scripts/demo.sh (no arguments; it prints to the terminal and writes no file)' >&2; exit 2; }
 cd "$(dirname "$0")/.."
 export PATH="$HOME/sdk/go1.26.11/bin:$PATH"
 export USER=demo-owner # the actor named in control records
@@ -20,12 +21,14 @@ for _ in $(seq 50); do
 done
 
 step() { printf '\n## %s\n' "$*"; }
-# expect CODE CMD...: run CMD, print its output, and fail the demo unless the HTTP code matches.
+# expect CODE [REASON] CMD...: run CMD, print its output, and fail the demo unless the reply has that HTTP code and, for
+# an error (4xx or 5xx), that reason. The code alone is not enough: a timed-out approval is a 403 too.
 expect() {
-  local want=$1; shift
+  local code=$1 want=$1 body=; shift
+  if [ "$code" -ge 400 ]; then want+=" $1"; body="{\"error\":\"$1\"}"; shift; fi
   local out; out=$("$@" 2>&1 || true)
   printf '$ %s\n%s\n' "$(sed -E "s/eyJ[A-Za-z0-9._-]+/\$TOKEN/g" <<<"$*")" "$out"
-  case "$out" in "$want "*) echo "PASS (want $want)";; *) echo "FAIL (want $want)"; exit 1;; esac
+  case "$out" in "$code $body"*) echo "PASS (want $want)";; *) echo "FAIL (want $want)"; exit 1;; esac
 }
 field() { sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p"; }
 
@@ -41,25 +44,25 @@ expect 201 env AGENTBOX_TASK_TOKEN="$TOK" $AID agent -socket "$SOCK" POST /svc/n
 expect 200 env AGENTBOX_TASK_TOKEN="$TOK" $AID agent -socket "$SOCK" GET /svc/notes/notes
 
 step "3. Without a token, or straight to the service with the task token, it fails"
-expect 401 $AID agent -socket "$SOCK" GET /svc/notes/notes
+expect 401 no_token env -u AGENTBOX_TASK_TOKEN $AID agent -socket "$SOCK" GET /svc/notes/notes
 printf "$ %s\n" "curl -H 'Authorization: Bearer \$TOKEN' http://127.0.0.1:18182/notes"
 direct=$(curl -s -o /dev/stderr -w '%{http_code}' -H "Authorization: Bearer $TOK" http://127.0.0.1:18182/notes 2>&1)
 echo "$direct"; case "$direct" in *wrong_audience*401) echo "PASS (want 401 wrong_audience)";; *) echo FAIL; exit 1;; esac
 
 step "4. Out of scope fails: A has no notes:admin"
-expect 403 env AGENTBOX_TASK_TOKEN="$TOK" $AID agent -socket "$SOCK" DELETE /svc/notes/notes/1
+expect 403 out_of_scope env AGENTBOX_TASK_TOKEN="$TOK" $AID agent -socket "$SOCK" DELETE /svc/notes/notes/1
 
 step "5. A token past its lifetime fails (task B lives 1 s; by then its own socket is swept, so it is tried on A's socket, where expiry is checked before the socket binding)"
 created=$($AID task create -dir "$DIR" -scope notes:read -ttl 1s)
 TOK2=$(field token <<<"$created"); SOCK2=$(field socket <<<"$created")
 expect 200 env AGENTBOX_TASK_TOKEN="$TOK2" $AID agent -socket "$SOCK2" GET /svc/notes/notes
 sleep 2.2
-expect 401 env AGENTBOX_TASK_TOKEN="$TOK2" $AID agent -socket "$SOCK" GET /svc/notes/notes
+expect 401 expired env AGENTBOX_TASK_TOKEN="$TOK2" $AID agent -socket "$SOCK" GET /svc/notes/notes
 
 step "6. A token on another task's socket fails"
 created=$($AID task create -dir "$DIR" -scope notes:read -scope notes:admin -ttl 5m)
 TOK3=$(field token <<<"$created"); SOCK3=$(field socket <<<"$created")
-expect 403 env AGENTBOX_TASK_TOKEN="$TOK" $AID agent -socket "$SOCK3" GET /svc/notes/notes
+expect 403 wrong_socket env AGENTBOX_TASK_TOKEN="$TOK" $AID agent -socket "$SOCK3" GET /svc/notes/notes
 
 step "7. A human approves one DELETE and denies the next"
 ( sleep 0.5; id=$($AID approvals -dir "$DIR" | field id); echo "pending: $id"; $AID approve -dir "$DIR" "$id" >/dev/null ) &
@@ -68,7 +71,7 @@ expect 200 env AGENTBOX_TASK_TOKEN="$TOK3" $AID agent -socket "$SOCK3" DELETE /s
 wait "$apid" # only the approver; a bare wait would also wait on the daemon
 ( sleep 0.5; id=$($AID approvals -dir "$DIR" | field id); echo "pending: $id"; $AID deny -dir "$DIR" "$id" >/dev/null ) &
 apid=$!
-expect 403 env AGENTBOX_TASK_TOKEN="$TOK3" $AID agent -socket "$SOCK3" DELETE /svc/notes/notes/2
+expect 403 approval_denied env AGENTBOX_TASK_TOKEN="$TOK3" $AID agent -socket "$SOCK3" DELETE /svc/notes/notes/2
 wait "$apid"
 
 step "8. Revoke works, at once"
@@ -76,7 +79,7 @@ $AID task revoke -dir "$DIR" "$T1"; echo
 out=$(AGENTBOX_TASK_TOKEN="$TOK" $AID agent -socket "$SOCK" GET /svc/notes/notes 2>&1 || true)
 printf "$ agentbox-identity agent -socket %s GET /svc/notes/notes\n%s\n" "$SOCK" "$out"
 case "$out" in *"no such file"*) echo "PASS (socket gone)";; *) echo FAIL; exit 1;; esac
-expect 401 env AGENTBOX_TASK_TOKEN="$TOK" $AID agent -socket "$SOCK3" GET /svc/notes/notes # elsewhere too: revoked beats wrong_socket
+expect 401 revoked env AGENTBOX_TASK_TOKEN="$TOK" $AID agent -socket "$SOCK3" GET /svc/notes/notes # elsewhere too: revoked beats wrong_socket
 
 step "9. The audit log names the task in every record, and its chain verifies"
 $AID audit verify "$DIR/audit.jsonl"

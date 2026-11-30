@@ -1,23 +1,34 @@
-# 2026-11-30T01:42:01Z
+# 2026-11-30T09:52:34Z
 $ gofmt -l .
 $ go vet ./...
 ok
 $ go test -race -count=1 ./...
-ok  	github.com/dbabi/agentbox-identity/cmd/agentbox-identity	1.204s
-ok  	github.com/dbabi/agentbox-identity/internal/approval	1.510s
-ok  	github.com/dbabi/agentbox-identity/internal/audit	1.374s
-ok  	github.com/dbabi/agentbox-identity/internal/authority	1.657s
-ok  	github.com/dbabi/agentbox-identity/internal/broker	2.330s
-ok  	github.com/dbabi/agentbox-identity/internal/ids	1.765s
-ok  	github.com/dbabi/agentbox-identity/internal/jwt	1.930s
-ok  	github.com/dbabi/agentbox-identity/internal/policy	2.046s
-ok  	github.com/dbabi/agentbox-identity/internal/server	2.775s
-ok  	github.com/dbabi/agentbox-identity/internal/upstream	2.644s
-$ shellcheck scripts/*.sh hack/*.sh
+ok  	github.com/dbabi/agentbox-identity/cmd/agentbox-identity	1.324s
+ok  	github.com/dbabi/agentbox-identity/internal/approval	1.552s
+ok  	github.com/dbabi/agentbox-identity/internal/audit	3.611s
+ok  	github.com/dbabi/agentbox-identity/internal/authority	4.149s
+ok  	github.com/dbabi/agentbox-identity/internal/broker	2.312s
+ok  	github.com/dbabi/agentbox-identity/internal/ids	4.278s
+ok  	github.com/dbabi/agentbox-identity/internal/jwt	5.595s
+ok  	github.com/dbabi/agentbox-identity/internal/policy	5.082s
+ok  	github.com/dbabi/agentbox-identity/internal/server	5.945s
+ok  	github.com/dbabi/agentbox-identity/internal/upstream	4.949s
+$ shellcheck scripts/*.sh hack/*.sh sandbox/*.sh
 ok
 $ python3 -I art/build.py
 ok: snib-badge 512, banner 1280x320, social-preview 1280x640, review.png; all pixel-exact
 $ go test -run XXX -fuzz FuzzVerify -fuzztime 60s ./internal/jwt/
-fuzz: elapsed: 1m1s, execs: 13134705 (0/sec), new interesting: 208 (total: 210)
-PASS
-ok  	github.com/dbabi/agentbox-identity/internal/jwt	61.551s
+fuzz: elapsed: 0s, gathering baseline coverage: 0/1 completed
+fuzz: elapsed: 0s, gathering baseline coverage: 1/1 completed, now fuzzing with 18 workers
+fuzz: minimizing 51-byte failing input file
+fuzz: elapsed: 1s, minimizing
+--- FAIL: FuzzVerify (0.67s)
+    --- FAIL: FuzzVerify (0.00s)
+        jwt_test.go:146: accepted a token we did not sign: "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCIsImtpZCI6ImZ1enoifQ.eyJpc3MiOiJpc3MiLCJzdWIiOiJ0YXNrOnQxIiwiYXVkIjoiYXVkIiwiZXhwIjoxODAwMDAwMDYwLCJuYmYiOjE4MDAwMDAwMDAsImlhdCI6MTgwMDAwMDAwMCwianRpIjoiajEiLCJ0YXNrIjoidDEiLCJzY29wZSI6ImE6cmVhZCBiOndyaXRlIn0.e\nUIvdQUDSCMZNUa1bXU0nnLJVzkg1g7gWp1yuGXSoRkFE-qq7TY02ARvIQvvRlFV-ABRo5PgtmQMRDzoLJzXDA" {Iss:iss Sub:task:t1 Aud:aud Exp:1800000060 Nbf:1800000000 Iat:1800000000 Jti:j1 Task:t1 Scope:a:read b:write Act:<nil>}
+    
+    Failing input written to testdata/fuzz/FuzzVerify/b8e450a5bfc8a7dd
+    To re-run:
+    go test -run=FuzzVerify/b8e450a5bfc8a7dd
+FAIL
+exit status 1
+FAIL	github.com/dbabi/agentbox-identity/internal/jwt	1.292s

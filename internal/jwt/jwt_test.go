@@ -128,11 +128,19 @@ func TestJWKSRoundTrip(t *testing.T) {
 }
 
 func FuzzVerify(f *testing.F) {
-	s, _ := NewSigner()
+	// A fixed key, so every fuzz process, and every rerun of an input the fuzzer saved, edits the same token.
+	s := &Signer{kid: "fuzz", key: ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))}
 	tok, _ := s.Sign(claims())
-	f.Add(tok)
-	f.Add("a.b.c")
-	f.Fuzz(func(t *testing.T, in string) {
+	f.Add(uint16(len(tok)), uint16(0), "") // start at the end, by the signature segment, where a second spelling would be
+	f.Fuzz(func(t *testing.T, pos, del uint16, ins string) {
+		// Replace one span of tok with ins, not whole strings: a second spelling is an edit of a valid token (bytes
+		// added, removed or changed), and mutated whole strings almost never get past the signature check.
+		if len(ins) > 16 {
+			return // a long one stalls the fuzzer: it minimizes each new input, in time quadratic in its length
+		}
+		p := int(pos) % (len(tok) + 1)
+		q := p + int(del)%(len(tok)-p+1)
+		in := tok[:p] + ins + tok[q:]
 		c, err := Verify(in, s.KeySet(), expect(t0))
 		if err == nil && in != tok {
 			t.Fatalf("accepted a token we did not sign: %q %+v", in, c)
