@@ -182,6 +182,150 @@ func TestApprovalOverControl(t *testing.T) {
 	}
 }
 
+// With the audit log closed, a create is refused and leaves no live task, an approval is refused and its request stays
+// parked, and a revoke still revokes, with a reply that says its record is missing.
+func TestControlWithLogClosed(t *testing.T) {
+	e := newEnv(t)
+	t0 := e.create(t, "task_000000000000000000000000T0", "notes:admin")
+	done := make(chan int, 1)
+	go func() {
+		code, _ := call(t, UnixClient(t0.Socket), "DELETE", "/svc/notes/notes/9", t0.Token, nil)
+		done <- code
+	}()
+	var pend []approval.Request
+	for i := 0; i < 500 && len(pend) == 0; i++ {
+		_, b := call(t, e.ctl, "GET", "/approvals", "", nil)
+		_ = json.Unmarshal(b, &pend)
+		time.Sleep(2 * time.Millisecond)
+	}
+	if len(pend) != 1 {
+		t.Fatalf("pending %+v", pend)
+	}
+	e.s.Broker.Log.Close()
+
+	t1 := "task_000000000000000000000000T1"
+	code, b := call(t, e.ctl, "POST", "/tasks", "", CreateReq{ID: t1, Scopes: []string{"notes:read"}, TTL: "1h", Actor: "owner"})
+	var cr CreateResp
+	_ = json.Unmarshal(b, &cr)
+	if code != 503 || cr.Token != "" {
+		t.Errorf("create: %d %s", code, b)
+	}
+	if _, err := os.Stat(e.s.TaskPath(t1)); !os.IsNotExist(err) {
+		t.Errorf("the refused task has a socket: %v", err)
+	}
+	if code, b := call(t, e.ctl, "POST", "/approvals/"+pend[0].ID+"/approve", "", DecideReq{Actor: "owner"}); code != 503 {
+		t.Errorf("approve: %d %s", code, b)
+	}
+	var still []approval.Request
+	_, b = call(t, e.ctl, "GET", "/approvals", "", nil)
+	_ = json.Unmarshal(b, &still)
+	if len(still) != 1 || still[0].ID != pend[0].ID {
+		t.Errorf("after the refused approval: %s", b)
+	}
+	code, b = call(t, e.ctl, "POST", "/tasks/"+t0.Task+"/revoke", "", DecideReq{Actor: "owner"})
+	var rev map[string]string
+	_ = json.Unmarshal(b, &rev)
+	if code != 200 || rev["revoked"] != t0.Task || rev["audit_error"] == "" {
+		t.Errorf("revoke: %d %s", code, b)
+	}
+	if code := <-done; code != 403 && code != 0 { // denied by the revoke, or cut off with its socket
+		t.Errorf("the parked request: %d", code)
+	}
+	if _, err := os.Stat(t0.Socket); !os.IsNotExist(err) {
+		t.Errorf("socket left after revoke: %v", err)
+	}
+	var tasks []authority.Task
+	_, b = call(t, e.ctl, "GET", "/tasks", "", nil)
+	_ = json.Unmarshal(b, &tasks)
+	if len(tasks) != 2 || !tasks[0].Revoked || !tasks[1].Revoked {
+		t.Errorf("tasks: %s", b)
+	}
+}
+
+// A forwarded response that breaks off still gets its access_done record, marked response_cut: when the service resets
+// the connection mid-body, and when a revoke closes the agent's connection mid-stream.
+func TestCutResponseLogged(t *testing.T) {
+	e := newEnv(t)
+	release := make(chan struct{})
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("first part"))
+		w.(http.Flusher).Flush() // the body has no length, so the broker passes each part on at once
+		if r.URL.Path != "/reset" {
+			<-r.Context().Done() // held until the broker drops the request
+			return
+		}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		if c, _, err := http.NewResponseController(w).Hijack(); err == nil {
+			_ = c.(*net.TCPConn).SetLinger(0) // close with a reset, not a FIN
+			c.Close()
+		}
+	}))
+	t.Cleanup(up.Close)
+	pol, err := policy.Load(strings.NewReader(`{"services":{"stream":"` + up.URL + `"},"rules":[
+		{"service":"stream","method":"GET","path":"/","scope":"notes:read"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.s.Broker.Policy = pol
+	logged := func(task string) (audit.Record, bool) {
+		b, _ := os.ReadFile(e.logPath)
+		for _, line := range bytes.SplitAfter(b, []byte("\n")) {
+			var r audit.Record // only whole lines: the broker may be writing one
+			if bytes.HasSuffix(line, []byte("\n")) && json.Unmarshal(line, &r) == nil && r.Type == "access_done" && r.Task == task {
+				return r, true
+			}
+		}
+		return audit.Record{}, false
+	}
+	for _, c := range []struct {
+		name, task, path string
+		cut              func(t *testing.T, task string)
+	}{
+		{"service resets", "task_000000000000000000000000T1", "/svc/stream/reset", func(*testing.T, string) { close(release) }},
+		{"revoked", "task_000000000000000000000000T2", "/svc/stream/hold", func(t *testing.T, task string) {
+			if code, b := call(t, e.ctl, "POST", "/tasks/"+task+"/revoke", "", DecideReq{Actor: "test"}); code != 200 {
+				t.Errorf("revoke: %d %s", code, b)
+			}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cr := e.create(t, c.task, "notes:read")
+			agent := UnixClient(cr.Socket)
+			agent.Timeout = 5 * time.Second
+			req, _ := http.NewRequest("GET", "http://unix"+c.path, nil)
+			req.Header.Set("Authorization", "Bearer "+cr.Token)
+			resp, err := agent.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer resp.Body.Close()
+			if _, err := io.ReadFull(resp.Body, make([]byte, len("first part"))); err != nil {
+				t.Fatal(err)
+			}
+			c.cut(t, c.task)
+			if _, err := io.Copy(io.Discard, resp.Body); err == nil {
+				t.Fatal("the response ended cleanly")
+			}
+			// A revoke closes the connection before the broker sees the break, so the record may come a little later.
+			for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+				if rec, ok := logged(c.task); ok {
+					if rec.Status != 200 || rec.Reason != "response_cut" {
+						t.Fatalf("record %+v", rec)
+					}
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("no access_done record")
+				}
+			}
+		})
+	}
+}
+
 // The issue's request: no token and a 600 KB path. The task socket refuses it before the broker, and the log still
 // verifies and opens.
 func TestLongRequestLineRefused(t *testing.T) {

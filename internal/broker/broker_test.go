@@ -286,11 +286,11 @@ func TestApproval(t *testing.T) {
 	if r := f.do(t, "task_000000000000000000000000T1", "POST", "/svc/notes/notes", tok); r.code != 201 {
 		t.Fatal(r)
 	}
-	r := f.approve(t, tok, func(a approval.Request) { _, _ = f.b.Approvals.Decide(a.ID, false) })
+	r := f.approve(t, tok, func(a approval.Request) { _, _ = f.b.Approvals.Decide(a.ID, false, nil) })
 	if r.code != 403 || r.body["error"] != "approval_denied" {
 		t.Fatalf("denied: %+v", r)
 	}
-	r = f.approve(t, tok, func(a approval.Request) { _, _ = f.b.Approvals.Decide(a.ID, true) })
+	r = f.approve(t, tok, func(a approval.Request) { _, _ = f.b.Approvals.Decide(a.ID, true, nil) })
 	if r.code != 200 || r.body["task"] != "task_000000000000000000000000T1" {
 		t.Fatalf("approved: %+v", r)
 	}
@@ -321,7 +321,7 @@ func TestApprovedButRevokedMeanwhile(t *testing.T) {
 	tok := f.task(t, "task_000000000000000000000000T1", time.Minute, "notes:admin")
 	r := f.approve(t, tok, func(a approval.Request) {
 		_ = f.b.Auth.Revoke("task_000000000000000000000000T1")
-		_, _ = f.b.Approvals.Decide(a.ID, true)
+		_, _ = f.b.Approvals.Decide(a.ID, true, nil)
 	})
 	if r.code != 401 || r.body["error"] != "revoked" || f.calls() != 0 {
 		t.Fatalf("got %+v calls=%d", r, f.calls())

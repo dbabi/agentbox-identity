@@ -101,8 +101,9 @@ You need Go 1.26 on macOS or Linux. Everything listens on 127.0.0.1 or on Unix s
 - **Policy.** Deny unless a rule matches. A rule maps a service, method and path prefix to one scope, and can require
   approval. Paths with `..`, `//` or escaped slashes are refused, not resolved.
 - **Audit.** One JSON record per line, each holding the hash of the line before it. If a record can't be written, the
-  request is refused. After a failed write the log takes no more records, so requests fail until the daemon restarts.
-  At 64 MiB the file moves to a numbered segment, and the chain goes on in a new file.
+  request is refused. So are `task create`, `approve` and `deny`. `task revoke` still takes effect, and its reply says
+  the record is missing. After a failed write the log takes no more records, so requests fail until the daemon
+  restarts. At 64 MiB the file moves to a numbered segment, and the chain goes on in a new file.
 - **Control socket.** Create, list and revoke tasks; list, approve and deny parked requests. Mode 0600.
 
 ## Architecture

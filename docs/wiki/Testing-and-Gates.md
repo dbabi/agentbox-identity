@@ -24,6 +24,8 @@ control API and the stand-in service. Output: [results/checks.txt](../../results
 | Path tricks refused | `TestDenials/traversal`, `TestDenials/encoded_slash`, `TestCleanPath` |
 | Audit names the task; chain detects edits | `TestDenials`, `TestTamperDetected`, `TestChainResumesAcrossOpens` |
 | Fail closed when the audit log can't be written | `TestAuditFailureFailsClosed` |
+| `task create`, `approve` and `deny` fail when their record can't be written; `task revoke` still revokes | `TestControlWithLogClosed`, `TestDecisionLoggedFirst` |
+| A response that breaks off, from the service or by a revoke, still gets its `access_done` record | `TestCutResponseLogged` |
 | A 600 KB request or a failed write leaves a log that verifies | `TestLongPathRecordBounded`, `TestLongRequestLineRefused`, `TestRecordLimit`, `TestRequestFieldsCut`, `TestFailedWriteTakenBack` |
 | A task that floods its socket is throttled, and other tasks still get through | `TestFloodThrottled` |
 | Rotation keeps one chain across segments, also once the oldest are moved away or while a check runs | `TestRotation`, `TestVerifyDuringRotation` |

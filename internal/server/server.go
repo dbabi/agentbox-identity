@@ -15,7 +15,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/dbabi/agentbox-identity/internal/approval"
 	"github.com/dbabi/agentbox-identity/internal/audit"
+	"github.com/dbabi/agentbox-identity/internal/authority"
 	"github.com/dbabi/agentbox-identity/internal/broker"
 )
 
@@ -131,7 +133,13 @@ func (s *Server) ControlHandler() http.Handler {
 			fail(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		_ = b.Log.Write(audit.Event{Type: "task_create", Task: t.ID, Jti: t.Jti, Scope: strings.Join(t.Scopes, " "), Actor: req.Actor})
+		// A grant that can't be logged doesn't happen. Nobody holds the pass yet, so revoking the task undoes it.
+		if err := b.Log.Write(audit.Event{Type: "task_create", Task: t.ID, Jti: t.Jti, Scope: strings.Join(t.Scopes, " "), Actor: req.Actor}); err != nil {
+			_ = b.Auth.Revoke(t.ID)
+			s.closeTask(t.ID)
+			fail(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
 		reply(w, http.StatusCreated, CreateResp{Task: t.ID, Token: tok, Socket: path, Expires: t.Expires})
 	})
 	mux.HandleFunc("GET /tasks", func(w http.ResponseWriter, r *http.Request) { reply(w, 200, b.Auth.Tasks()) })
@@ -141,11 +149,16 @@ func (s *Server) ControlHandler() http.Handler {
 			return
 		}
 		id := r.PathValue("id")
-		if err := s.Revoke(id, req.Actor); err != nil {
+		err := s.Revoke(id, req.Actor)
+		if errors.Is(err, authority.ErrNoTask) {
 			fail(w, http.StatusNotFound, err.Error())
 			return
 		}
-		reply(w, 200, map[string]string{"revoked": id})
+		out := map[string]string{"revoked": id}
+		if err != nil {
+			out["audit_error"] = err.Error() // revoked all the same; only its record is missing
+		}
+		reply(w, 200, out)
 	})
 	mux.HandleFunc("GET /approvals", func(w http.ResponseWriter, r *http.Request) { reply(w, 200, b.Approvals.List()) })
 	for verb, ok := range map[string]bool{"approve": true, "deny": false} {
@@ -154,19 +167,25 @@ func (s *Server) ControlHandler() http.Handler {
 			if !decode(w, r, &req) {
 				return
 			}
-			a, err := b.Approvals.Decide(r.PathValue("id"), ok)
-			if err != nil {
+			a, err := b.Approvals.Decide(r.PathValue("id"), ok, func(a approval.Request) error {
+				return b.Log.Write(audit.Event{Type: "approval_decide", Task: a.Task, Approval: a.ID, Decision: map[bool]string{true: "allow", false: "deny"}[ok], Service: a.Service, Method: a.Method, Path: a.Path, Scope: a.Scope, Actor: req.Actor})
+			})
+			if errors.Is(err, approval.ErrUnknown) {
 				fail(w, http.StatusNotFound, err.Error())
 				return
 			}
-			_ = b.Log.Write(audit.Event{Type: "approval_decide", Task: a.Task, Approval: a.ID, Decision: map[bool]string{true: "allow", false: "deny"}[ok], Service: a.Service, Method: a.Method, Path: a.Path, Scope: a.Scope, Actor: req.Actor})
+			if err != nil {
+				fail(w, http.StatusServiceUnavailable, err.Error())
+				return
+			}
 			reply(w, 200, a)
 		})
 	}
 	return mux
 }
 
-// Revoke revokes a task, denies its parked approvals and closes its socket, which also drops open connections.
+// Revoke revokes a task, denies its parked approvals and closes its socket, which also drops open connections. Only
+// authority.ErrNoTask means nothing happened: any other error is its record's, and the task is revoked all the same.
 func (s *Server) Revoke(id, actor string) error {
 	if err := s.Broker.Auth.Revoke(id); err != nil {
 		return err

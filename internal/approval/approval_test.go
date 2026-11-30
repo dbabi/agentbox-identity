@@ -15,16 +15,16 @@ func TestApproveDenyTimeout(t *testing.T) {
 	if l := q.List(); len(l) != 3 || l[0].ID != id1 {
 		t.Fatalf("list %+v", l)
 	}
-	if _, err := q.Decide(id1, true); err != nil {
+	if _, err := q.Decide(id1, true, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := q.Decide(id1, false); !errors.Is(err, ErrUnknown) {
+	if _, err := q.Decide(id1, false, nil); !errors.Is(err, ErrUnknown) {
 		t.Fatalf("second decision: %v", err)
 	}
 	if err := w1(context.Background()); err != nil {
 		t.Fatalf("approved: %v", err)
 	}
-	if _, err := q.Decide(id2, false); err != nil {
+	if _, err := q.Decide(id2, false, nil); err != nil {
 		t.Fatal(err)
 	}
 	if err := w2(context.Background()); !errors.Is(err, ErrDenied) {
@@ -55,4 +55,24 @@ func TestDenyTask(t *testing.T) {
 	}
 	q.DenyTask("b")
 	_ = wb(context.Background())
+}
+
+// A decision is logged before the request hears of it. One that can't be logged doesn't reach it: it stays parked.
+func TestDecisionLoggedFirst(t *testing.T) {
+	q := NewQueue()
+	id, wait := q.Park(Request{Task: "t1"})
+	down := errors.New("log down")
+	if _, err := q.Decide(id, true, func(Request) error { return down }); !errors.Is(err, down) {
+		t.Fatalf("unlogged decision: %v", err)
+	}
+	if l := q.List(); len(l) != 1 || l[0].ID != id {
+		t.Fatalf("list %+v", l)
+	}
+	var logged Request
+	if _, err := q.Decide(id, false, func(r Request) error { logged = r; return nil }); err != nil || logged.ID != id {
+		t.Fatalf("logged %+v, err %v", logged, err)
+	}
+	if err := wait(context.Background()); !errors.Is(err, ErrDenied) { // the deny, not the unlogged approval
+		t.Fatalf("wait: %v", err)
+	}
 }

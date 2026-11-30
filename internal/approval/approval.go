@@ -75,13 +75,19 @@ func (q *Queue) remove(id string) {
 	q.mu.Unlock()
 }
 
-// Decide approves or denies one parked request. The request leaves the queue at once, so a second decision fails.
-func (q *Queue) Decide(id string, ok bool) (Request, error) {
+// Decide approves or denies one parked request. The request leaves the queue at once, so a second decision fails. If
+// log is not nil, it records the decision before the request hears of it; if log fails, the request stays parked.
+func (q *Queue) Decide(id string, ok bool, log func(Request) error) (Request, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	p, found := q.m[id]
 	if !found {
 		return Request{}, ErrUnknown
+	}
+	if log != nil {
+		if err := log(p.Request); err != nil {
+			return Request{}, err
+		}
 	}
 	delete(q.m, id)
 	p.ch <- ok

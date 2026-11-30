@@ -163,8 +163,18 @@ func (b *Broker) serve(w http.ResponseWriter, r *http.Request, bound string, lim
 		},
 	}
 	r.Body = http.MaxBytesReader(sw, r.Body, MaxBody)
+	// When a response breaks off (the service cuts it short, or the agent's connection closes, as on revoke), the proxy
+	// panics with http.ErrAbortHandler. So the outcome is logged on the way out, marked cut.
+	cut := true
+	defer func() {
+		done := audit.Event{Type: "access_done", Task: ev.Task, Socket: bound, Jti: ev.Jti, Service: svc, Method: r.Method, Path: rest, Status: sw.status, DurUS: time.Since(start).Microseconds()}
+		if cut {
+			done.Reason = "response_cut"
+		}
+		_ = b.Log.Write(done)
+	}()
 	rp.ServeHTTP(sw, r)
-	_ = b.Log.Write(audit.Event{Type: "access_done", Task: ev.Task, Socket: bound, Jti: ev.Jti, Service: svc, Method: r.Method, Path: rest, Status: sw.status, DurUS: time.Since(start).Microseconds()})
+	cut = false
 }
 
 func (b *Broker) waitApproval(ctx context.Context, ev audit.Event) *denial {
@@ -172,7 +182,7 @@ func (b *Broker) waitApproval(ctx context.Context, ev audit.Event) *denial {
 	wev := ev
 	wev.Type, wev.Approval = "approval_wait", id
 	if err := b.Log.Write(wev); err != nil {
-		_, _ = b.Approvals.Decide(id, false) // drop our own entry
+		_, _ = b.Approvals.Decide(id, false, nil) // drop our own entry
 		return deny(http.StatusServiceUnavailable, "audit_unavailable")
 	}
 	ctx, cancel := context.WithTimeout(ctx, b.ApprovalTimeout)

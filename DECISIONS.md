@@ -66,9 +66,16 @@ request of the task. Rejected for v0: approving a rule for the rest of a task's 
 
 Each line holds the SHA-256 of the previous line, so an edit, deletion, reordering or insertion breaks the chain
 (`agentbox-identity audit verify`). The chain idea is agentbox's (`internal/audit/chain.go`), much reduced. The allow record is
-written before the request is forwarded; if it can't be written, the request fails with 503. Every record names the
-task; a request whose token names a different task than its socket records both (`task` and `socket`). Limit: dropping
-the tail of the file can't be detected from the file alone; agentbox seals segments for that, which is out of scope here.
+written before the request is forwarded; if it can't be written, the request fails with 503. An `access_done` record
+with the status follows once the response ends. When the response breaks off, as when the service cuts it short or a
+revoke closes the connection, that record says `response_cut`. Every record names the task; a request whose token
+names a different task than its socket records both (`task` and `socket`). Limit: dropping the tail of the file can't
+be detected from the file alone; agentbox seals segments for that, which is out of scope here.
+
+Control actions follow the same rule. When its record can't be written, `task create` fails and revokes the new task.
+`approve` and `deny` fail too, and the request stays parked. The decision is logged before the waiting request hears of
+it. `task revoke` always takes effect: the task is revoked first. If its record then can't be written, the reply still
+reports the revoke and gives the error in `audit_error`.
 
 A record is at most 1 MiB, the longest line `audit verify` reads, and the log refuses a longer one. The agent sets the
 method, the path and the service. Each is cut to 1 KiB in the record, with a marker such as
