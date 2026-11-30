@@ -1,0 +1,35 @@
+name: Gate failure
+description: The demo, the sandbox gate, CI or a test suite fails.
+labels: [type/gate]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: The FAIL lines, and the last line printed.
+      render: text
+    validations: {required: true}
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected
+      description: The check that should pass.
+    validations: {required: true}
+  - type: input
+    id: commit
+    attributes:
+      label: Commit
+      description: Output of `git rev-parse --short HEAD`.
+    validations: {required: true}
+  - type: input
+    id: command
+    attributes:
+      label: Suite or command
+      description: For example `scripts/demo.sh`, `sandbox/gate.sh runsc-systrap` or the CI job name.
+    validations: {required: true}
+  - type: input
+    id: evidence
+    attributes:
+      label: Evidence path
+      description: For example `results/sandbox.txt` or the CI run URL.
+    validations: {required: true}
