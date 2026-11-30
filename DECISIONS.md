@@ -31,7 +31,8 @@ and the broker can't log or stop each request.
 
 The broker refuses a token on any socket but its task's own (`wrong_socket`). In agentbox each container gets only its
 own socket, so a token copied out of one sandbox is useless in another. Revoke also closes the socket, which drops
-connections that were already open (tested in `TestEndToEnd`).
+connections that were already open (tested in `TestEndToEnd`). It first waits for the requests already under way
+(see 15).
 
 Order of checks: the socket's rate limit (see 14), then signature, issuer, audience and expiry, then revoked, then the
 socket. So a revoked token says `revoked` on every socket.
@@ -65,7 +66,9 @@ widen access.
 
 A matching request waits (default 60 s) until a human runs `agentbox-identity approve` or `agentbox-identity deny`. After approval the broker
 checks the token again, because the task may have been revoked or expired while it waited. Revoke denies every parked
-request of the task. Rejected for v0: approving a rule for the rest of a task's life; easy to add later.
+request of the task. It also denies one that parks later: a request can pass its token check just before the revoke,
+and park just after it. The `task_revoke` record counts both. Rejected for v0: approving a rule for the rest of a
+task's life; easy to add later.
 
 ## 8. Audit: hash-chained JSONL, fail closed
 
@@ -167,3 +170,25 @@ other task's requests too. So each task socket has a token bucket: a burst of 20
 first check, so it counts every request: with or without a pass, allowed or denied. A request over the limit gets 429
 `rate_limited`. Only the first refusal in a row is logged, so the log grows with the requests the limit lets through,
 not with the flood.
+
+## 15. Revoke waits for the requests already under way
+
+A request checks the task's pass first. Then it goes through policy, may wait for approval, and gets its access token.
+A revoke can land at any point in between. Closing the socket alone does not stop such a request. A small request body
+is already in the server's buffer, so the broker would still forward it in full. So each request that passes its pass
+check registers with its task, and `task revoke` waits for those requests. A request that has not got its access token
+yet is refused, because that step checks the task again. A request that parks for approval after the revoke is denied
+at once.
+
+A request the broker has already sent gets up to 2 s to finish. Cutting it off would not stop the service, which could
+still run it after `task revoke` returns. Its record would say 502. Once those requests are done, the socket closes
+and drops its connections. A request still running after 2 s is cut off, and the service may still finish it. The
+bound keeps a stuck service or a slow agent from holding the revoke. When `task revoke` returns, the broker sends
+nothing more of the task, and none of its requests waits for approval. Every allow record and every `access_done`
+record of the task comes before `task_revoke`. A request refused before it registers with its task can log its
+refusal after `task_revoke`.
+
+`task create` holds a lock through its steps: registering the task, opening its socket and writing `task_create`.
+`task revoke` takes the same lock only to mark the task revoked. So a revoke that races the create of the same task
+either finds no task, or runs after the create and closes the new socket. The wait for the task's requests runs
+outside the lock, so it holds up no create, and no revoke of another task.

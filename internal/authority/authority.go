@@ -4,6 +4,7 @@
 package authority
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -51,7 +52,15 @@ type Authority struct {
 
 	signer *jwt.Signer
 	mu     sync.Mutex
-	tasks  map[string]*Task
+	tasks  map[string]*entry
+}
+
+// entry is a registered task and its requests in progress.
+type entry struct {
+	Task
+	busy sync.WaitGroup // the requests Enter let in
+	ctx  context.Context
+	cut  context.CancelFunc // ends ctx, and with it the context of every request Enter let in
 }
 
 // New makes an authority with a fresh key. issuer is the URL published in tokens and discovery.
@@ -60,7 +69,7 @@ func New(issuer string) (*Authority, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Authority{Issuer: issuer, Now: time.Now, signer: s, tasks: map[string]*Task{}}, nil
+	return &Authority{Issuer: issuer, Now: time.Now, signer: s, tasks: map[string]*entry{}}, nil
 }
 
 // KeySet is the public verification key set.
@@ -106,7 +115,7 @@ func (a *Authority) CreateTask(id string, scopes []string, ttl time.Duration) (s
 	}
 	sort.Strings(clean)
 	now := a.Now()
-	t := &Task{ID: id, Scopes: clean, Jti: newJti(), Created: now, Expires: now.Add(ttl)}
+	t := &entry{Task: Task{ID: id, Scopes: clean, Jti: newJti(), Created: now, Expires: now.Add(ttl)}}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if _, ok := a.tasks[id]; ok {
@@ -122,11 +131,13 @@ func (a *Authority) CreateTask(id string, scopes []string, ttl time.Duration) (s
 	if len(tok) > jwt.MaxLen {
 		return "", Task{}, fmt.Errorf("too many scopes: the pass would be %d bytes, over the %d-byte limit", len(tok), jwt.MaxLen)
 	}
+	t.ctx, t.cut = context.WithCancel(context.Background())
 	a.tasks[id] = t
-	return tok, *t, nil
+	return tok, t.Task, nil
 }
 
-// Revoke marks a task revoked. Its token fails at the broker from the next check on.
+// Revoke marks a task revoked. Its token fails at the broker from the next check on, and Enter lets in no more of its
+// requests.
 func (a *Authority) Revoke(id string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -144,7 +155,7 @@ func (a *Authority) Tasks() []Task {
 	defer a.mu.Unlock()
 	out := make([]Task, 0, len(a.tasks))
 	for _, t := range a.tasks {
-		out = append(out, *t)
+		out = append(out, t.Task)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
@@ -159,21 +170,71 @@ func (a *Authority) Authenticate(tok string) (jwt.Claims, error) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	return c, a.live(c)
+}
+
+// live checks that the token c names a registered task, not revoked, and is that task's token. The caller holds a.mu.
+func (a *Authority) live(c jwt.Claims) error {
 	t, ok := a.tasks[c.Task]
 	switch {
 	case !ok:
-		return c, ErrNoTask
+		return ErrNoTask
 	case t.Revoked:
-		return c, ErrRevoked
+		return ErrRevoked
 	case t.Jti != c.Jti:
-		return c, ErrSuperseded
+		return ErrSuperseded
 	}
-	return c, nil
+	return nil
+}
+
+// Enter lets in a request with the task token c if its task is still live, and fails as Authenticate does if not.
+// The request goes on with the returned context, derived from ctx, which Drain ends. Until the request calls leave,
+// Wait and Drain wait for it.
+func (a *Authority) Enter(ctx context.Context, c jwt.Claims) (context.Context, func(), error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if err := a.live(c); err != nil {
+		return nil, nil, err
+	}
+	t := a.tasks[c.Task]
+	t.busy.Add(1)
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(t.ctx, cancel)
+	return ctx, func() { stop(); cancel(); t.busy.Done() }, nil
+}
+
+// Wait waits up to d for the requests Enter let in for task id to leave. Call it after Revoke, so that Enter lets in
+// no more.
+func (a *Authority) Wait(id string, d time.Duration) {
+	a.mu.Lock()
+	t := a.tasks[id]
+	a.mu.Unlock()
+	if t == nil {
+		return
+	}
+	left := make(chan struct{})
+	go func() { t.busy.Wait(); close(left) }() // ends when they have left, at the latest on Drain
+	select {
+	case <-left:
+	case <-time.After(d):
+	}
+}
+
+// Drain ends the context of every request Enter let in for task id, and waits until they have all left. Call it after
+// Revoke, so that Enter lets in no more.
+func (a *Authority) Drain(id string) {
+	a.mu.Lock()
+	t := a.tasks[id]
+	a.mu.Unlock()
+	if t != nil {
+		t.cut()
+		t.busy.Wait()
+	}
 }
 
 // MintAccess exchanges a verified task token for an access token to one service with one scope (RFC 8693 style: the
 // broker is the actor). It never outlives the task token, and it refuses with jwt.ErrExpired from the task token's
-// exp on.
+// exp on. It refuses with ErrRevoked once the task is revoked, even for a token that was verified before.
 func (a *Authority) MintAccess(task jwt.Claims, service, scope string) (string, error) {
 	if !task.HasScope(scope) {
 		return "", errors.New("scope not held")
@@ -187,6 +248,12 @@ func (a *Authority) MintAccess(task jwt.Claims, service, scope string) (string, 
 	// exp == iat, and a service that allows no leeway would refuse it.
 	if exp <= now.Unix() {
 		return "", jwt.ErrExpired
+	}
+	a.mu.Lock()
+	err := a.live(task)
+	a.mu.Unlock()
+	if err != nil {
+		return "", err
 	}
 	return a.signer.Sign(jwt.Claims{
 		Iss: a.Issuer, Sub: task.Sub, Aud: ServiceAudience(service), Iat: now.Unix(), Nbf: now.Unix(), Exp: exp,

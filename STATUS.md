@@ -18,7 +18,8 @@ Every item below has a test, and the demo runs them all against the real binary 
 | A human approves or denies a request | `TestApproval`, `TestApprovalOverControl`, `TestApprovedButRevokedMeanwhile` | 7 |
 
 Also: socket binding (`wrong_socket`), path traversal refusal, fail closed when the audit log can't be written, tamper
-detection in the audit chain, audit log rotation, a rate limit on each task socket, a JWT fuzz target.
+detection in the audit chain, audit log rotation, a rate limit on each task socket, a JWT fuzz target, and revoke
+waiting for the requests already forwarded (`TestRevokeWithRequestsInFlight`).
 
 Checks at the last commit: gofmt, `go vet`, `go test -race`, shellcheck, 60 s fuzz ([results/checks.txt](results/checks.txt)).
 Latency: [results/latency.txt](results/latency.txt). Summary: [docs/wiki/Testing-and-Gates.md](docs/wiki/Testing-and-Gates.md).

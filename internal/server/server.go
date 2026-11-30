@@ -33,6 +33,8 @@ type Server struct {
 	Dir    string
 	Broker *broker.Broker
 
+	grace time.Duration // how long a revoke lets the task's requests already forwarded finish; tests change it
+	ctl   sync.Mutex    // a create holds it throughout, so a revoke that takes it never runs inside one
 	mu    sync.Mutex
 	socks map[string]*http.Server
 }
@@ -47,7 +49,7 @@ func New(dir string, b *broker.Broker) (*Server, error) {
 	if err := os.Chmod(dir, 0o700); err != nil {
 		return nil, err
 	}
-	return &Server{Dir: dir, Broker: b, socks: map[string]*http.Server{}}, nil
+	return &Server{Dir: dir, Broker: b, grace: 2 * time.Second, socks: map[string]*http.Server{}}, nil
 }
 
 // ControlPath is the control (svc) socket.
@@ -122,6 +124,8 @@ func (s *Server) ControlHandler() http.Handler {
 			fail(w, http.StatusBadRequest, "bad ttl")
 			return
 		}
+		s.ctl.Lock()
+		defer s.ctl.Unlock()
 		tok, t, err := b.Auth.CreateTask(req.ID, req.Scopes, ttl)
 		if err != nil {
 			fail(w, http.StatusBadRequest, err.Error())
@@ -184,14 +188,26 @@ func (s *Server) ControlHandler() http.Handler {
 	return mux
 }
 
-// Revoke revokes a task, denies its parked approvals and closes its socket, which also drops open connections. Only
-// authority.ErrNoTask means nothing happened: any other error is its record's, and the task is revoked all the same.
+// Revoke revokes a task and denies its parked approvals. It lets the task's requests already forwarded finish, for up
+// to s.grace, then closes its socket, which also drops open connections, and cuts off what is left. When it returns,
+// the broker sends nothing more of the task. Only authority.ErrNoTask means nothing happened: any other error is its
+// record's, and the task is revoked all the same.
 func (s *Server) Revoke(id, actor string) error {
-	if err := s.Broker.Auth.Revoke(id); err != nil {
+	// A create holds ctl through all its steps, so here the task is either unknown or done with its create: closeTask
+	// below finds its socket. The wait runs without ctl, so it holds up no create, and no revoke of another task.
+	s.ctl.Lock()
+	err := s.Broker.Auth.Revoke(id)
+	s.ctl.Unlock()
+	if err != nil {
 		return err
 	}
-	n := s.Broker.Approvals.DenyTask(id)
-	s.closeTask(id)
+	n := s.Broker.Approvals.DenyTask(id) // before the wait, which a parked request would hold up
+	// A request already forwarded gets its answer, so the service is done with it when revoke returns. Closing the
+	// socket first would cut it off.
+	s.Broker.Auth.Wait(id, s.grace)
+	s.closeTask(id) // before Drain: it also frees a request stuck writing to an agent that does not read
+	s.Broker.Auth.Drain(id)
+	n += s.Broker.Approvals.Forget(id) // none of the task's requests is left to park
 	return s.Broker.Log.Write(audit.Event{Type: "task_revoke", Task: id, Actor: actor, Reason: fmt.Sprintf("denied %d pending", n)})
 }
 

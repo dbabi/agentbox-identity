@@ -102,6 +102,15 @@ func (b *Broker) serve(w http.ResponseWriter, r *http.Request, bound string, lim
 		fail(deny(http.StatusForbidden, "wrong_socket"))
 		return
 	}
+	// A revoke of the task waits until the request is done, and ends this context if it takes too long. So the broker
+	// sends nothing of the request after the revoke returns, and none of its records comes after task_revoke.
+	ctx, leave, err := b.Auth.Enter(r.Context(), claims)
+	if err != nil {
+		fail(deny(http.StatusUnauthorized, err.Error()))
+		return
+	}
+	defer leave()
+	r = r.WithContext(ctx)
 	p, err := policy.CleanPath(r.URL)
 	// The approval and the records show the query as sent. A byte outside ASCII could be invisible in them, or pass for
 	// another letter, so it is refused, as it is in a path.
@@ -147,7 +156,7 @@ func (b *Broker) serve(w http.ResponseWriter, r *http.Request, bound string, lim
 		}
 	}
 	at, err := b.Auth.MintAccess(claims, svc, rule.Scope)
-	if errors.Is(err, jwt.ErrExpired) {
+	if errors.Is(err, jwt.ErrExpired) || errors.Is(err, authority.ErrRevoked) {
 		fail(deny(http.StatusUnauthorized, err.Error()))
 		return
 	}

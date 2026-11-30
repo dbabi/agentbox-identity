@@ -1,6 +1,7 @@
 package authority
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -118,6 +119,66 @@ func TestExpiryAndRevoke(t *testing.T) {
 	if got := a.Tasks(); len(got) != 2 || !got[1].Revoked {
 		t.Fatalf("tasks %+v", got)
 	}
+}
+
+// Revoke, Wait and Drain are a barrier for the requests Enter let in. Enter lets in none after the revoke, and
+// MintAccess refuses even a request let in before it. Wait gives each request time to leave. Drain ends the context of
+// each request, and waits until it leaves.
+func TestDrainAfterRevoke(t *testing.T) {
+	a, _ := newAuth(t)
+	id := "task_000000000000000000000000T1"
+	tok, _, _ := a.CreateTask(id, []string{"notes:read"}, time.Minute)
+	claims, err := a.Authenticate(tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, leave, err := a.Enter(context.Background(), claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Revoke(id); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := a.Enter(context.Background(), claims); !errors.Is(err, ErrRevoked) {
+		t.Fatalf("let in after revoke: %v", err)
+	}
+	if at, err := a.MintAccess(claims, "notes", "notes:read"); !errors.Is(err, ErrRevoked) {
+		t.Fatalf("minted %q after revoke: %v", at, err)
+	}
+	start := time.Now()
+	a.Wait(id, 50*time.Millisecond)
+	if took := time.Since(start); took < 50*time.Millisecond {
+		t.Fatalf("Wait returned after %v while a request was still in", took)
+	}
+	select {
+	case <-ctx.Done(): // ended, if at all, by a function that runs in its own goroutine
+		t.Fatal("revoke and Wait ended the request's context")
+	case <-time.After(50 * time.Millisecond):
+	}
+	drained := make(chan struct{})
+	go func() { a.Drain(id); close(drained) }()
+	select {
+	case <-ctx.Done():
+	case <-time.After(5 * time.Second):
+		t.Fatal("Drain did not end the request's context")
+	}
+	select {
+	case <-drained:
+		t.Fatal("Drain returned while a request was still in")
+	case <-time.After(50 * time.Millisecond):
+	}
+	leave()
+	select {
+	case <-drained:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Drain still waits after the request left")
+	}
+	start = time.Now()
+	a.Wait(id, 5*time.Second)
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("Wait took %v with no request in", took)
+	}
+	a.Drain("nope") // an unknown task has nothing to drain
 }
 
 func TestOtherIssuerRejected(t *testing.T) {

@@ -57,6 +57,52 @@ func TestDenyTask(t *testing.T) {
 	_ = wb(context.Background())
 }
 
+// A request that passed its token check before a revoke may park only after DenyTask has run for its task. It is denied
+// at once, and never listed. Forget counts it, also when a second revoke of the task runs meanwhile, and ends the
+// denial.
+func TestParkAfterDenyTask(t *testing.T) {
+	q := NewQueue()
+	q.DenyTask("a")
+	_, wait := q.Park(Request{Task: "a"})
+	if l := q.List(); len(l) != 0 {
+		t.Fatalf("listed %+v", l)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := wait(ctx); !errors.Is(err, ErrDenied) {
+		t.Fatalf("wait: %v", err)
+	}
+	if id, _ := q.Park(Request{Task: "b"}); len(q.List()) != 1 || q.List()[0].ID != id { // other tasks still park
+		t.Fatalf("list %+v", q.List())
+	}
+	q.DenyTask("a")
+	if n := q.Forget("a"); n != 1 {
+		t.Fatalf("Forget counted %d", n)
+	}
+	q.Park(Request{Task: "a"})
+	if l := q.List(); len(l) != 2 {
+		t.Fatalf("after Forget: %+v", l)
+	}
+}
+
+// A decision that is there when the wait's context ends still counts. A revoke denies its task's parked requests, then
+// cuts off their contexts: a request that wakes up only then must say denied, not timed out.
+func TestDecisionBeatsEndedContext(t *testing.T) {
+	q := NewQueue()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for i := range 100 { // with both ready, a select picks at random
+		id, wait := q.Park(Request{Task: "a"})
+		ok := i%2 == 0
+		if _, err := q.Decide(id, ok, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := wait(ctx); ok && err != nil || !ok && !errors.Is(err, ErrDenied) {
+			t.Fatalf("decided %v, wait: %v", ok, err)
+		}
+	}
+}
+
 // A decision is logged before the request hears of it. One that can't be logged doesn't reach it: it stays parked.
 func TestDecisionLoggedFirst(t *testing.T) {
 	q := NewQueue()

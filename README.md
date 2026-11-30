@@ -36,7 +36,8 @@ revoke the whole task at once.
 
 - A sample agent reaches a stand-in private service with its task pass, and only through its own socket.
 - An expired pass, a pass out of scope, or a pass on another task's socket is refused.
-- Revoke takes effect on the next request and closes the task's socket, dropping open connections.
+- Revoke takes effect on the next request. It lets requests already forwarded to the service finish, then closes the
+  task's socket and its connections.
 - A rule can make each matching request wait until a human approves or denies it.
 - Every request within a task's rate limit is logged with its task in a hash-chained audit log, and `audit verify`
   checks the chain.
@@ -133,7 +134,7 @@ goes to `/var/lib/agentbox-identity` instead, because every boot clears `/run`. 
 | A pass leaks out of a task | Services refuse it (wrong audience). The broker refuses it on any other task's socket. |
 | An access token leaks | Good for one service, one scope, at most 30 seconds. |
 | A forged or altered token | Ed25519 signature; strict parsing rejects other algorithms, unknown claims and other spellings. |
-| A task goes rogue | Revoke: the next request fails and the socket closes. |
+| A task goes rogue | Revoke: the next request fails, and the socket closes once requests already forwarded finish. |
 | A risky request | A rule can require a human's approval for each such request. |
 | Hiding an access | Every request is logged before it is forwarded; an edited or deleted line breaks the hash chain. |
 | A task floods its socket to fill the disk | Each task socket has a rate limit. A run of refused requests leaves one record. |
@@ -141,8 +142,9 @@ goes to `/var/lib/agentbox-identity` instead, because every boot clears `/run`. 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 Limits: removing the last lines of the audit log, or its oldest segments, can't be detected from the files alone. The
-actor named in control records is the caller's own label, not an authenticated name. The design and its tradeoffs are
-in [DECISIONS.md](DECISIONS.md).
+actor named in control records is the caller's own label, not an authenticated name. Revoke waits at most 2 s for
+requests already forwarded to the service. A request still running after that is cut off, and the service may still
+finish it. The design and its tradeoffs are in [DECISIONS.md](DECISIONS.md).
 
 ## Testing
 

@@ -30,14 +30,17 @@ type pending struct {
 
 // Queue holds the parked requests.
 type Queue struct {
-	mu   sync.Mutex
-	next uint64
-	m    map[string]*pending
-	now  func() time.Time
+	mu     sync.Mutex
+	next   uint64
+	m      map[string]*pending
+	denied map[string]int // per task DenyTask ran for, until Forget: how many of its requests Park denied since
+	now    func() time.Time
 }
 
 // NewQueue makes an empty queue.
-func NewQueue() *Queue { return &Queue{m: map[string]*pending{}, now: time.Now} }
+func NewQueue() *Queue {
+	return &Queue{m: map[string]*pending{}, denied: map[string]int{}, now: time.Now}
+}
 
 // Outcomes of Wait, logged as the reason.
 var (
@@ -53,19 +56,29 @@ func (q *Queue) Park(r Request) (string, func(ctx context.Context) error) {
 	r.ID = fmt.Sprintf("a%d", q.next)
 	r.Created = q.now()
 	p := &pending{Request: r, seq: q.next, ch: make(chan bool, 1)}
-	q.m[r.ID] = p
+	if n, ok := q.denied[r.Task]; ok {
+		q.denied[r.Task] = n + 1
+		p.ch <- false // the request passed its token check before its task was revoked
+	} else {
+		q.m[r.ID] = p
+	}
 	q.mu.Unlock()
 	return r.ID, func(ctx context.Context) error {
 		defer q.remove(r.ID)
+		var ok bool
 		select {
-		case ok := <-p.ch:
-			if ok {
-				return nil
-			}
-			return ErrDenied
+		case ok = <-p.ch:
 		case <-ctx.Done():
-			return ErrTimeout
+			select {
+			case ok = <-p.ch: // decided as ctx ended, as when a revoke denies the request, then cuts it off
+			default:
+				return ErrTimeout
+			}
 		}
+		if !ok {
+			return ErrDenied
+		}
+		return nil
 	}
 }
 
@@ -94,10 +107,14 @@ func (q *Queue) Decide(id string, ok bool, log func(Request) error) (Request, er
 	return p.Request, nil
 }
 
-// DenyTask denies every parked request of task, and returns how many there were.
+// DenyTask denies every parked request of task, and returns how many there were. Until Forget, a request of task that
+// parks later is denied at once, and never listed.
 func (q *Queue) DenyTask(task string) int {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if _, ok := q.denied[task]; !ok { // two revokes of task can overlap: the second keeps the first's count
+		q.denied[task] = 0
+	}
 	n := 0
 	for id, p := range q.m {
 		if p.Task == task {
@@ -106,6 +123,16 @@ func (q *Queue) DenyTask(task string) int {
 			n++
 		}
 	}
+	return n
+}
+
+// Forget ends what DenyTask started for task, and returns how many of its requests were denied as they parked. Call it
+// once no request of task can park any more.
+func (q *Queue) Forget(task string) int {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	n := q.denied[task]
+	delete(q.denied, task)
 	return n
 }
 

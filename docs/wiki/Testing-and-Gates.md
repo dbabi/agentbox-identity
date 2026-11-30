@@ -20,6 +20,12 @@ control API and the stand-in service. Output: [results/checks.txt](../../results
 | Out of scope | `TestDenials/out_of_scope`, `TestMintAccess` |
 | Pass on another task's socket | `TestDenials/wrong_socket`, `TestEndToEnd` |
 | Revoke, including open connections and parked approvals | `TestRevoke`, `TestEndToEnd`, `TestApproval`, `TestApprovedButRevokedMeanwhile` |
+| Revoke with 100 requests in flight lets those already forwarded finish, and refuses the rest | `TestRevokeWithRequestsInFlight`, `TestRevokeWaitsForRequestPastItsCheck`, `TestDrainAfterRevoke` |
+| Every allow and `access_done` record of a revoked task comes before `task_revoke` | `TestRevokeWithRequestsInFlight` |
+| A request still running after the wait, or an agent that stops reading, is cut off | `TestRevokeCutsStuckRequest`, `TestRevokeAgentNotReading` |
+| A revoke that races the create of the same task leaves no socket, and `task_create` comes first | `TestRevokeRacingCreate` |
+| A request that parks just after a revoke is denied at once and never listed, and `task_revoke` counts it | `TestRevokeRacingPark`, `TestParkAfterDenyTask`, `TestDecisionBeatsEndedContext` |
+| A revoke that waits for its task's requests holds up no create, and no revoke of another task | `TestRevokeHoldsUpNoOtherTask` |
 | Approval: approve, deny, timeout | `TestApproval`, `TestApprovalTimeout`, `TestApprovalOverControl` |
 | Path tricks refused: dot segments, `;` parameters such as `..;`, escaped slashes, escapes Go would not write | `TestDenials/traversal`, `TestDenials/encoded_slash`, `TestDenials/parameter_traversal`, `TestDenials/path_parameter`, `TestCleanPath` |
 | The `Authorization` scheme in any case, with one or more spaces after it | `TestBearerScheme` |
