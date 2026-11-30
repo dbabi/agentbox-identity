@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -140,6 +141,114 @@ func TestRequestFieldsCut(t *testing.T) {
 		Service: strings.Repeat("s", MaxField) + "...[cut from 5000 bytes]"}
 	if r.Event != want {
 		t.Fatalf("got method %d bytes, path %d, service %d", len(r.Method), len(r.Path), len(r.Service))
+	}
+}
+
+// Rotation keeps one chain across segments. No file passes the cap, each new one starts with a rotate record, and the
+// chain still verifies and opens once the oldest segment is moved away. A missing or cut segment breaks it.
+func TestRotation(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "audit.jsonl")
+	l, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.max = 600 // room for three records of about 165 bytes
+	for i := 0; i < 20; i++ {
+		if err := l.Write(Event{Type: "access", Task: "t1", Decision: "allow"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	l.Close()
+	segs, _ := filepath.Glob(p + ".*")
+	if len(segs) < 3 {
+		t.Fatalf("%d segments", len(segs))
+	}
+	for i := 0; i <= len(segs); i++ {
+		name := fmt.Sprintf("%s.%d", p, i)
+		if i == 0 {
+			name = p
+		}
+		b, err := os.ReadFile(name)
+		head, _, _ := bytes.Cut(b, []byte("\n"))
+		if err != nil || len(b) > 600 || (i != 1) != bytes.HasSuffix(head, []byte(`"type":"rotate"}`)) {
+			t.Fatalf("%s: %d bytes, err %v:\n%s", name, len(b), err, b)
+		}
+	}
+	// Each rotation adds one record, the rotate record at the start of the next file.
+	if first, last, err := VerifyFile(p); err != nil || first != 1 || last != 20+uint64(len(segs)) {
+		t.Fatalf("first=%d last=%d err=%v", first, last, err)
+	}
+
+	// The oldest segment is moved off the box: the rest still verifies from the rotate record it starts with.
+	b, _ := os.ReadFile(p + ".1")
+	if err := os.Remove(p + ".1"); err != nil {
+		t.Fatal(err)
+	}
+	write(t, p, 1) // Open still resumes the chain
+	first, last, err := VerifyFile(p)
+	if err != nil || first != uint64(bytes.Count(b, []byte("\n")))+1 || last != 21+uint64(len(segs)) {
+		t.Fatalf("without the oldest: first=%d last=%d err=%v", first, last, err)
+	}
+	// A rotation cut off after the move: no file at p yet. The next record starts the new file with a rotate record.
+	if err := os.Rename(p, fmt.Sprintf("%s.%d", p, len(segs)+1)); err != nil {
+		t.Fatal(err)
+	}
+	if lo, hi, err := VerifyFile(p); err != nil || lo != first || hi != last {
+		t.Fatalf("before the new file: first=%d last=%d err=%v", lo, hi, err)
+	}
+	write(t, p, 1)
+	if lo, hi, err := VerifyFile(p); err != nil || lo != first || hi != last+2 {
+		t.Fatalf("after the new file: first=%d last=%d err=%v", lo, hi, err)
+	}
+
+	// Cutting the rotate record off the oldest segment, or removing a segment in the middle, breaks the chain.
+	b, _ = os.ReadFile(p + ".2")
+	if err := os.WriteFile(p+".2", b[bytes.IndexByte(b, '\n')+1:], 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := VerifyFile(p); !errors.Is(err, ErrBroken) {
+		t.Fatalf("head cut: %v", err)
+	}
+	if err := os.WriteFile(p+".2", b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(p + ".3"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := VerifyFile(p); !errors.Is(err, ErrBroken) {
+		t.Fatalf("middle segment removed: %v", err)
+	}
+	if _, err := Open(p); err == nil {
+		t.Fatal("Open accepted a chain with a segment missing")
+	}
+}
+
+// A check can run while the daemon writes: a rotation in the middle of one doesn't break the chain it reads.
+func TestVerifyDuringRotation(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "audit.jsonl")
+	l, err := Open(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	l.max = 600
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for i := 0; i < 300; i++ {
+			_ = l.Write(Event{Type: "access", Task: "t1"})
+		}
+	}()
+	for {
+		select {
+		case <-done:
+			return
+		default:
+		}
+		if _, _, err := VerifyFile(p); err != nil {
+			<-done
+			t.Fatal(err)
+		}
 	}
 }
 

@@ -33,8 +33,8 @@ The broker refuses a token on any socket but its task's own (`wrong_socket`). In
 own socket, so a token copied out of one sandbox is useless in another. Revoke also closes the socket, which drops
 connections that were already open (tested in `TestEndToEnd`).
 
-Order of checks: signature, issuer, audience and expiry first, then revoked, then the socket. So a revoked token says
-`revoked` on every socket.
+Order of checks: the socket's rate limit (see 14), then signature, issuer, audience and expiry, then revoked, then the
+socket. So a revoked token says `revoked` on every socket.
 
 ## 4. Hand-rolled EdDSA JWT, no JWT library
 
@@ -77,6 +77,17 @@ before it reaches the broker, so it leaves no record. If a write fails, the log 
 reached the file and refuses every later record. Requests then fail until the daemon restarts; the file still verifies,
 so the restart resumes the chain.
 
+When a record would take the file past 64 MiB, the file moves to a numbered segment: `audit.jsonl.1`, then
+`audit.jsonl.2`, oldest first. The new file starts with a `rotate` record, which carries the chain over: it holds the
+next seq and the hash of the last line before it. `audit verify` and the daemon's start check the segments and the file
+as one chain, so a missing or edited segment breaks it. Old segments can be moved off the box. The chain then starts at
+the rotate record of the oldest segment left, and `audit verify` says where it starts. Removing the oldest segments
+can't be detected from the files alone, like removing the last lines.
+
+The log's default path is `/var/lib/agentbox-identity/audit.jsonl`, outside the runtime dir. On a box the runtime dir is
+under `/run`, which every boot clears. A log there would be lost at each reboot, and the new one would verify as intact.
+So `serve` refuses an audit log under `/run` unless it is given `-volatile-audit`.
+
 ## 9. Control socket is mode 0600, and the actor is self-asserted
 
 Only the socket's owner can create, approve or revoke. The `actor` in the audit log is the caller's `$USER`, not an
@@ -99,7 +110,8 @@ box later without renames:
 - **Task ids** are agentbox's `task_<ULID>` (code copied from agentbox's `internal/ids`). The issuer refuses any other
   form, so the id rootd mints is the id in the pass and in every audit record. `task create` mints one when none is given.
 - **Socket layout** is agentbox's broker layout: `<dir>/t/<task>/identity.sock` for the agent, `<dir>/svc.sock` for
-  task registration and revoke. On a box, `<dir>` is `/run/agentbox-identity`.
+  task registration and revoke. On a box, `<dir>` is `/run/agentbox-identity`. The audit log is in
+  `/var/lib/agentbox-identity`, as agentbox keeps its own in `/var/lib/agentbox/audit`.
 - **Names:** the binary is `agentbox-identity`, the broker audience `agentbox-identity-broker`, the token variable
   `AGENTBOX_TASK_TOKEN`.
 - **Docs** follow agentbox's `docs/STYLE.md`, copied with its lint. Evidence lives only in
@@ -121,3 +133,12 @@ and the control run caught that.
 
 Limit: the agent runs as root inside the container, because the socket is mode 0600 and owned by the daemon's user.
 agentbox gives each agent a group (`ag-<agent>`) and the socket mode 0660; that comes with the integration.
+
+## 14. A rate limit on each task socket
+
+Every request leaves an audit record, even one with no token, which costs the broker no crypto. Without a limit, one
+task could grow the log as fast as its socket answers, until the disk is full. Fail closed would then refuse every
+other task's requests too. So each task socket has a token bucket: a burst of 20 requests, then 10 a second. It is the
+first check, so it counts every request: with or without a pass, allowed or denied. A request over the limit gets 429
+`rate_limited`. Only the first refusal in a row is logged, so the log grows with the requests the limit lets through,
+not with the flood.

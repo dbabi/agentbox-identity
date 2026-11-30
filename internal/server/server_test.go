@@ -211,6 +211,67 @@ func TestLongRequestLineRefused(t *testing.T) {
 	l.Close()
 }
 
+// One task sends requests with no token in a loop, the cheapest record to cause. After its burst it gets 429, and a run
+// of refused requests leaves one record, so the log grows by little. Another task still gets through meanwhile, and
+// after a pause the first one does too.
+func TestFloodThrottled(t *testing.T) {
+	e := newEnv(t)
+	t1 := e.create(t, "task_000000000000000000000000T1", "notes:read")
+	t2 := e.create(t, "task_000000000000000000000000T2", "notes:read")
+	c1, c2 := UnixClient(t1.Socket), UnixClient(t2.Socket)
+	const n = 300
+	start := time.Now()
+	done := make(chan map[int]int)
+	go func() {
+		codes := map[int]int{}
+		for i := 0; i < n; i++ {
+			code, _ := call(t, c1, "GET", "/svc/notes/notes", "", nil)
+			codes[code]++
+		}
+		done <- codes
+	}()
+	for i := 0; i < 5; i++ {
+		if code, b := call(t, c2, "GET", "/svc/notes/notes", t2.Token, nil); code != 200 {
+			t.Errorf("other task during the flood: %d %s", code, b)
+		}
+	}
+	codes := <-done
+	elapsed := time.Since(start)
+	if codes[429] == 0 || codes[401]+codes[429] != n {
+		t.Fatalf("flood replies: %v", codes)
+	}
+	b, _ := os.ReadFile(e.logPath)
+	if _, err := audit.Verify(bytes.NewReader(b)); err != nil {
+		t.Fatal(err)
+	}
+	var recs, limited int
+	for _, line := range bytes.Split(bytes.TrimSuffix(b, []byte("\n")), []byte("\n")) {
+		var r audit.Record
+		if err := json.Unmarshal(line, &r); err != nil {
+			t.Fatal(err)
+		}
+		if r.Socket != t1.Task {
+			continue
+		}
+		recs++
+		if r.Reason == "rate_limited" {
+			limited++
+			if r.Task != t1.Task || r.Status != 429 {
+				t.Errorf("record %+v", r)
+			}
+		}
+	}
+	// A request the limit lets through leaves one record (no_token), and so does each run of refused ones.
+	served := broker.DefaultBurst + int(broker.DefaultRate*elapsed.Seconds()) + 1
+	if limited == 0 || recs > 2*served+1 {
+		t.Fatalf("%d records from %d requests in %v, %d of them rate_limited; want at most %d", recs, n, elapsed, limited, 2*served+1)
+	}
+	time.Sleep(200 * time.Millisecond) // the bucket refills at DefaultRate a second
+	if code, b := call(t, c1, "GET", "/svc/notes/notes", t1.Token, nil); code != 200 {
+		t.Fatalf("after a pause: %d %s", code, b)
+	}
+}
+
 func TestSweepAndBadInput(t *testing.T) {
 	e := newEnv(t)
 	cr := e.create(t, "task_000000000000000000000000T1")

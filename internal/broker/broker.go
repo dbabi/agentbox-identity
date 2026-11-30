@@ -1,16 +1,18 @@
-// Package broker is the only path from an agent to a private service. For every request it verifies the task token,
-// checks the token belongs to the socket it came in on, matches a policy rule, checks the scope, waits for a human if
-// the rule says so, logs the decision, and only then forwards the request with a fresh access token for that one
-// service and scope. The agent never holds a token any service accepts.
+// Package broker is the only path from an agent to a private service. For every request it checks its socket's rate
+// limit, verifies the task token, checks the token belongs to the socket it came in on, matches a policy rule, checks
+// the scope, waits for a human if the rule says so, logs the decision, and only then forwards the request with a fresh
+// access token for that one service and scope. The agent never holds a token any service accepts.
 package broker
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httputil"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dbabi/agentbox-identity/internal/approval"
@@ -23,6 +25,12 @@ import (
 // MaxBody caps request bodies the broker forwards.
 const MaxBody = 1 << 20
 
+// The default rate limit of a task socket: a burst of DefaultBurst requests, then DefaultRate a second.
+const (
+	DefaultBurst = 20
+	DefaultRate  = 10
+)
+
 // Broker holds what every request needs.
 type Broker struct {
 	Auth            *authority.Authority
@@ -31,6 +39,8 @@ type Broker struct {
 	Log             *audit.Log
 	ApprovalTimeout time.Duration
 	Transport       http.RoundTripper // nil means http.DefaultTransport
+	Burst           int               // 0 means DefaultBurst
+	Rate            float64           // requests a second; 0 means DefaultRate
 }
 
 type denial struct {
@@ -40,23 +50,39 @@ type denial struct {
 
 func deny(status int, reason string) *denial { return &denial{status, reason} }
 
-// Handler serves agents on the socket of task bound. Tokens of any other task are refused there, so a token copied
-// out of one sandbox is useless from another.
-func (b *Broker) Handler(bound string) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { b.serve(w, r, bound) })
+func (d *denial) send(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(d.status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": d.reason})
 }
 
-func (b *Broker) serve(w http.ResponseWriter, r *http.Request, bound string) {
+// Handler serves agents on the socket of task bound. Tokens of any other task are refused there, so a token copied
+// out of one sandbox is useless from another. Each handler has its own rate limit, so each task socket does.
+func (b *Broker) Handler(bound string) http.Handler {
+	burst := float64(cmp.Or(b.Burst, DefaultBurst))
+	lim := &bucket{tokens: burst, burst: burst, rate: cmp.Or(b.Rate, DefaultRate), last: time.Now()}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { b.serve(w, r, bound, lim) })
+}
+
+func (b *Broker) serve(w http.ResponseWriter, r *http.Request, bound string, lim *bucket) {
 	start := time.Now()
 	ev := audit.Event{Type: "access", Method: r.Method, Path: r.URL.Path, Task: bound, Socket: bound}
 	fail := func(d *denial) {
 		ev.Decision, ev.Reason, ev.Status, ev.DurUS = "deny", d.reason, d.status, time.Since(start).Microseconds()
 		_ = b.Log.Write(ev) // the request is already refused; a log failure can't make it less safe
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(d.status)
-		_ = json.NewEncoder(w).Encode(map[string]string{"error": d.reason})
+		d.send(w)
 	}
 
+	// Every request leaves a record, even one with no token, so the limit comes first. Only the first refusal in a
+	// row is logged: a record for each would let a flood grow the log at the rate the socket answers.
+	if ok, first := lim.take(); !ok {
+		if d := deny(http.StatusTooManyRequests, "rate_limited"); first {
+			fail(d)
+		} else {
+			d.send(w)
+		}
+		return
+	}
 	tok, ok := bearer(r)
 	if !ok {
 		fail(deny(http.StatusUnauthorized, "no_token"))
@@ -178,6 +204,29 @@ func splitService(p string) (string, string, bool) {
 		return "", p, false
 	}
 	return svc, "/" + tail, true
+}
+
+// bucket is a token bucket: it holds up to burst requests and refills at rate a second.
+type bucket struct {
+	mu                  sync.Mutex
+	tokens, burst, rate float64
+	last                time.Time
+	refused             bool // the last request was refused
+}
+
+// take spends a token. It reports whether the request may go on and, if not, whether the one before went on.
+func (k *bucket) take() (ok, first bool) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	now := time.Now()
+	k.tokens = min(k.burst, k.tokens+now.Sub(k.last).Seconds()*k.rate)
+	k.last = now
+	if k.tokens >= 1 {
+		k.tokens, k.refused = k.tokens-1, false
+		return true, false
+	}
+	first, k.refused = !k.refused, true
+	return false, first
 }
 
 type statusWriter struct {

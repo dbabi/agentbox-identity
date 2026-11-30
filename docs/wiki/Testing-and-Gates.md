@@ -25,6 +25,9 @@ control API and the stand-in service. Output: [results/checks.txt](../../results
 | Audit names the task; chain detects edits | `TestDenials`, `TestTamperDetected`, `TestChainResumesAcrossOpens` |
 | Fail closed when the audit log can't be written | `TestAuditFailureFailsClosed` |
 | A 600 KB request or a failed write leaves a log that verifies | `TestLongPathRecordBounded`, `TestLongRequestLineRefused`, `TestRecordLimit`, `TestRequestFieldsCut`, `TestFailedWriteTakenBack` |
+| A task that floods its socket is throttled, and other tasks still get through | `TestFloodThrottled` |
+| Rotation keeps one chain across segments, also once the oldest are moved away or while a check runs | `TestRotation`, `TestVerifyDuringRotation` |
+| The audit log's default is outside `/run`, and `serve` refuses one under it | `TestAuditOutsideRun` |
 | Token parsing: `alg: none`, HS256, unknown or repeated claims, names in another case, forged signature, other spellings | `TestRejects`, `FuzzVerify` |
 
 `FuzzVerify` replaces one span of a token it signed with up to 16 bytes the fuzzer picks. It fails if `Verify` accepts
@@ -41,7 +44,8 @@ Its last run printed `ALL PASS`, and its audit log verified with every record na
 ## Latency
 
 `AID_BENCH=1 go test -run TestLatencyReport -v ./internal/server/` sends 5,000 requests each way after 200 warm-up
-requests, and revokes 200 tasks. Output: [results/latency.txt](../../results/latency.txt).
+requests, and revokes 200 tasks. Its task's rate limit is lifted, because the run sends far more than 10 requests a
+second. Output: [results/latency.txt](../../results/latency.txt).
 
 | What | p50 | p99 |
 |---|---|---|

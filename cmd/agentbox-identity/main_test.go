@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -37,7 +38,7 @@ func TestServeIssuerIsBoundPort(t *testing.T) {
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	done := make(chan error, 1)
 	go func() {
-		done <- serve([]string{"-dir", dir, "-policy", "../../config/policy.json", "-listen", "127.0.0.1:0"})
+		done <- serve([]string{"-dir", dir, "-policy", "../../config/policy.json", "-listen", "127.0.0.1:0", "-audit", dir + "/audit.jsonl"})
 	}()
 	body, _ := json.Marshal(server.CreateReq{ID: "task_000000000000000000000000T1", TTL: "1m"})
 	var resp *http.Response
@@ -85,5 +86,29 @@ func TestServeIssuerIsBoundPort(t *testing.T) {
 	resp.Body.Close()
 	if d["issuer"] != c.Iss || d["jwks_uri"] != c.Iss+"/jwks.json" {
 		t.Fatalf("discovery %v, pass issuer %s", d, c.Iss)
+	}
+}
+
+// The audit log's default path is outside the runtime dir, and serve refuses one under /run unless asked: every boot
+// clears /run, and a new log there would verify as intact.
+func TestAuditOutsideRun(t *testing.T) {
+	for path, refused := range map[string]bool{
+		defaultAudit: false, "/run/agentbox-identity/audit.jsonl": true, "/var/run/agentbox-identity/audit.jsonl": true,
+		"/run/../var/lib/audit.jsonl": false, "/runx/audit.jsonl": false, "audit.jsonl": false,
+	} {
+		if err := outsideRun(path, false); (err != nil) != refused {
+			t.Errorf("%s: %v", path, err)
+		}
+		if err := outsideRun(path, true); err != nil {
+			t.Errorf("%s with -volatile-audit: %v", path, err)
+		}
+	}
+	dir := filepath.Join(t.TempDir(), "d")
+	err := serve([]string{"-dir", dir, "-policy", "../../config/policy.json", "-listen", "127.0.0.1:0", "-audit", "/run/agent-identity-test/audit.jsonl"})
+	if err == nil || !strings.Contains(err.Error(), "-volatile-audit") {
+		t.Fatalf("serve with the audit log under /run: %v", err)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("serve made its runtime dir before it refused: %v", err)
 	}
 }

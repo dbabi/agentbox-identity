@@ -18,6 +18,7 @@ func TestLatencyReport(t *testing.T) {
 	}
 	const n = 5000
 	e := newEnv(t)
+	e.s.Broker.Burst = n + 200 // the run sends its requests back to back, far over the default rate limit
 	cr := e.create(t, "task_000000000000000000000BENCH", "notes:read")
 	agent := UnixClient(cr.Socket)
 	up, _ := e.s.Broker.Policy.URL("notes")

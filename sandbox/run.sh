@@ -22,7 +22,7 @@ trap cleanup EXIT
 
 rm -rf "$DIR"
 cp /repo/config/policy.json "$WORK/policy.json"
-"$BIN" serve -dir "$DIR" -policy "$WORK/policy.json" 2>"$WORK/serve.log" & pids+=($!)
+"$BIN" serve -dir "$DIR" -policy "$WORK/policy.json" -audit "$WORK/audit.jsonl" 2>"$WORK/serve.log" & pids+=($!)
 "$BIN" upstream 2>"$WORK/upstream.log" & pids+=($!)
 for _ in $(seq 50); do
   if [ -S "$DIR/svc.sock" ] && "$BIN" task list -dir "$DIR" >/dev/null 2>&1; then break; fi
@@ -96,6 +96,6 @@ if [ "$rc" = 12 ]; then echo "PASS control (exit 12: the probe sees a network wh
 "$BIN" task revoke -dir "$DIR" "$task" >/dev/null
 
 echo
-"$BIN" audit verify "$DIR/audit.jsonl"
-grep -c '"type":"access","task":"task_' "$DIR/audit.jsonl" | sed 's/^/access records naming a task: /'
+"$BIN" audit verify "$WORK/audit.jsonl"
+grep -c '"type":"access","task":"task_' "$WORK/audit.jsonl" | sed 's/^/access records naming a task: /'
 exit "$fail"

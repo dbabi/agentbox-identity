@@ -25,9 +25,10 @@ rule to private services, such as an internal API, a ticket tracker or a databas
   lists its scopes, such as `notes:read`, and lives from 1 second to 1 hour.
 - **Its own socket.** The pass works only on that socket, the only path out of the task's container.
 
-The broker behind that socket checks every request against policy and logs it. It then forwards the request with a
-fresh access token, good for one service, one scope and at most 30 seconds. The service accepts only that token, so the
-pass is useless anywhere but the broker. A human can approve one request, or revoke the whole task at once.
+The broker behind that socket limits how fast each task sends, then checks every request against policy and logs it.
+It then forwards the request with a fresh access token, good for one service, one scope and at most 30 seconds. The
+service accepts only that token, so the pass is useless anywhere but the broker. A human can approve one request, or
+revoke the whole task at once.
 
 ## Status
 
@@ -37,7 +38,8 @@ pass is useless anywhere but the broker. A human can approve one request, or rev
 - An expired pass, a pass out of scope, or a pass on another task's socket is refused.
 - Revoke takes effect on the next request and closes the task's socket, dropping open connections.
 - A rule can make each matching request wait until a human approves or denies it.
-- Every request is logged with its task in a hash-chained audit log, and `audit verify` checks the chain.
+- Every request within a task's rate limit is logged with its task in a hash-chained audit log, and `audit verify`
+  checks the chain.
 
 **Not yet:**
 
@@ -72,11 +74,12 @@ You need Go 1.26 on macOS or Linux. Everything listens on 127.0.0.1 or on Unix s
    ```sh
    scripts/demo.sh
    ```
-3. Or drive it by hand, in one shell.
+3. Or drive it by hand, in one shell. `-audit` puts the audit log in the temp directory. Its default,
+   `/var/lib/agentbox-identity`, needs root.
    ```sh
    go build -o bin/agentbox-identity ./cmd/agentbox-identity
    D=$(mktemp -d /tmp/agentbox-identity-XXXX)
-   bin/agentbox-identity serve -dir "$D" -policy config/policy.json &
+   bin/agentbox-identity serve -dir "$D" -policy config/policy.json -audit "$D/audit.jsonl" &
    bin/agentbox-identity upstream &
    bin/agentbox-identity task create -dir "$D" -scope notes:read -ttl 5m
    ```
@@ -93,11 +96,13 @@ You need Go 1.26 on macOS or Linux. Everything listens on 127.0.0.1 or on Unix s
   `/jwks.json`). The key is made at start and never written to disk.
 - **Strict tokens.** One algorithm, one audience, known claims only, one valid spelling per token. No JWT library.
 - **Broker.** Checks issuer, audience, expiry, revocation, socket, policy rule and scope, then exchanges the pass for an
-  access token (RFC 8693 style, with the broker as the actor).
+  access token (RFC 8693 style, with the broker as the actor). Each task's socket takes a burst of 20 requests, then
+  10 a second. Requests over that get 429 `rate_limited`.
 - **Policy.** Deny unless a rule matches. A rule maps a service, method and path prefix to one scope, and can require
   approval. Paths with `..`, `//` or escaped slashes are refused, not resolved.
 - **Audit.** One JSON record per line, each holding the hash of the line before it. If a record can't be written, the
   request is refused. After a failed write the log takes no more records, so requests fail until the daemon restarts.
+  At 64 MiB the file moves to a numbered segment, and the chain goes on in a new file.
 - **Control socket.** Create, list and revoke tasks; list, approve and deny parked requests. Mode 0600.
 
 ## Architecture
@@ -113,7 +118,9 @@ You need Go 1.26 on macOS or Linux. Everything listens on 127.0.0.1 or on Unix s
 ```
 
 The layout follows agentbox's brokers. On a box, the runtime directory would be `/run/agentbox-identity`, each task's
-socket `t/<task>/identity.sock`, and the control socket the one rootd uses to register and revoke tasks.
+socket `t/<task>/identity.sock`, and the control socket the one rootd uses to register and revoke tasks. The audit log
+goes to `/var/lib/agentbox-identity` instead, because every boot clears `/run`. The daemon refuses an audit log under
+`/run` unless it is given `-volatile-audit`.
 
 ## Security model
 
@@ -125,12 +132,13 @@ socket `t/<task>/identity.sock`, and the control socket the one rootd uses to re
 | A task goes rogue | Revoke: the next request fails and the socket closes. |
 | A risky request | A rule can require a human's approval for each such request. |
 | Hiding an access | Every request is logged before it is forwarded; an edited or deleted line breaks the hash chain. |
+| A task floods its socket to fill the disk | Each task socket has a rate limit. A run of refused requests leaves one record. |
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
-Limits: removing the last lines of the audit log can't be detected from the file alone. The actor named in control
-records is the caller's own label, not an authenticated name. The design and its tradeoffs are in
-[DECISIONS.md](DECISIONS.md).
+Limits: removing the last lines of the audit log, or its oldest segments, can't be detected from the files alone. The
+actor named in control records is the caller's own label, not an authenticated name. The design and its tradeoffs are
+in [DECISIONS.md](DECISIONS.md).
 
 ## Testing
 

@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -28,7 +29,7 @@ import (
 )
 
 const usage = `usage:
-  agentbox-identity serve    -dir D -policy P [-listen 127.0.0.1:18180] [-audit F] [-approval-timeout 60s]
+  agentbox-identity serve    -dir D -policy P [-listen 127.0.0.1:18180] [-audit F] [-volatile-audit] [-approval-timeout 60s]
   agentbox-identity upstream [-listen 127.0.0.1:18182] [-issuer http://127.0.0.1:18180] [-name notes]
   agentbox-identity task create -dir D [-id task_<ULID>] [-scope S]... [-ttl 5m]
   agentbox-identity task list|revoke -dir D [ID]
@@ -71,18 +72,26 @@ func main() {
 	}
 }
 
+// defaultAudit is outside the runtime dir, which on a box is under /run, as agentbox keeps its own audit log in
+// /var/lib/agentbox/audit.
+const defaultAudit = "/var/lib/agentbox-identity/audit.jsonl"
+
 func serve(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	dir := fs.String("dir", "", "runtime directory for sockets")
 	polPath := fs.String("policy", "", "policy file")
 	listen := fs.String("listen", "127.0.0.1:18180", "discovery listener (loopback only)")
-	auditPath := fs.String("audit", "", "audit log (default DIR/audit.jsonl)")
+	auditPath := fs.String("audit", defaultAudit, "audit log `F`; when full it moves to F.1, the next one to F.2, and so on")
+	volatile := fs.Bool("volatile-audit", false, "allow an audit log under /run, which every boot clears")
 	timeout := fs.Duration("approval-timeout", time.Minute, "how long a request waits for a human")
 	_ = fs.Parse(args)
 	if *dir == "" || *polPath == "" {
 		return errors.New("-dir and -policy are required")
 	}
 	if err := loopbackOnly(*listen); err != nil {
+		return err
+	}
+	if err := outsideRun(*auditPath, *volatile); err != nil {
 		return err
 	}
 	f, err := os.Open(*polPath)
@@ -94,11 +103,11 @@ func serve(args []string) error {
 	if err != nil {
 		return fmt.Errorf("policy: %w", err)
 	}
-	if *auditPath == "" {
-		*auditPath = *dir + "/audit.jsonl"
-	}
 	if err := os.MkdirAll(*dir, 0o700); err != nil {
 		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(*auditPath), 0o700); err != nil {
+		return fmt.Errorf("audit log %s: %w", *auditPath, err)
 	}
 	lg, err := audit.Open(*auditPath)
 	if err != nil {
@@ -154,6 +163,24 @@ func runUpstream(args []string) error {
 	}
 	fmt.Fprintf(os.Stderr, "agentbox-identity: upstream %q on %s\n", *name, *listen)
 	return (&http.Server{Handler: svc, ReadHeaderTimeout: 5 * time.Second}).Serve(l)
+}
+
+// outsideRun refuses an audit log under /run unless volatile is set. Every boot clears /run (on systemd hosts it is a
+// tmpfs), and the new log that starts there verifies as intact, with nothing to show an older one existed.
+func outsideRun(path string, volatile bool) error {
+	if volatile {
+		return nil
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	for _, run := range []string{"/run", "/var/run"} {
+		if strings.HasPrefix(abs+"/", run+"/") {
+			return fmt.Errorf("audit log %s is under %s, which every boot clears: choose another -audit, or pass -volatile-audit", abs, run)
+		}
+	}
+	return nil
 }
 
 func loopbackOnly(addr string) error {
@@ -276,15 +303,14 @@ func auditCmd(args []string) error {
 	if len(args) != 2 || args[0] != "verify" {
 		return errors.New("audit verify FILE")
 	}
-	f, err := os.Open(args[1])
+	first, last, err := audit.VerifyFile(args[1])
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	n, err := audit.Verify(f)
-	if err != nil {
-		return err
+	if first > 1 {
+		fmt.Printf("ok: records %d to %d, chain intact; the segments before %d are not here\n", first, last, first)
+		return nil
 	}
-	fmt.Printf("ok: %d records, chain intact\n", n)
+	fmt.Printf("ok: %d records, chain intact\n", last)
 	return nil
 }

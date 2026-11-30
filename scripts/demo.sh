@@ -13,7 +13,7 @@ pids=()
 cleanup() { rc=$?; for p in "${pids[@]}"; do kill "$p" 2>/dev/null || true; done; rm -rf "$DIR"; exit "$rc"; }
 trap cleanup EXIT
 
-$AID serve -dir "$DIR" -policy config/policy.json -approval-timeout 10s 2>"$DIR/serve.log" & pids+=($!)
+$AID serve -dir "$DIR" -policy config/policy.json -audit "$DIR/audit.jsonl" -approval-timeout 10s 2>"$DIR/serve.log" & pids+=($!)
 $AID upstream 2>"$DIR/upstream.log" & pids+=($!)
 for _ in $(seq 50); do
   if [ -S "$DIR/svc.sock" ] && curl -s -o /dev/null http://127.0.0.1:18182/; then break; fi
