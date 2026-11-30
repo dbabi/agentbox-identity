@@ -1,0 +1,26 @@
+# Lima VM for the sandbox run. From the repo root (macOS 15 or later on an M3 or later, for nested virtualization):
+#   limactl start --name agent-identity-sandbox --set ".mounts[0].location = \"$PWD\"" sandbox/lima.yaml
+# One VM, 4 vCPUs, 4 GiB. The repo is mounted read-only; nothing in the guest is forwarded to the host.
+minimumLimaVersion: 2.0.0
+base:
+- template:_images/ubuntu-26.04
+vmType: vz
+nestedVirtualization: true
+cpus: 4
+memory: 4GiB
+disk: 12GiB
+mountType: virtiofs
+mounts:
+  - location: "REPO" # set to the repo root by --set, as above
+    mountPoint: /repo
+    writable: false
+ssh:
+  localPort: 18189
+  loadDotSSHPubKeys: false
+portForwards:
+  - guestIPMustBeZero: false
+    guestPortRange: [1, 65535]
+    ignore: true
+containerd:
+  system: false
+  user: false

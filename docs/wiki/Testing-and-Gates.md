@@ -1,0 +1,94 @@
+# Testing and gates
+
+This page holds the evidence: what was run, where, and what it showed. The raw output of each run is in `results/`.
+
+## Where it ran
+
+An Apple M5 Pro Mac, macOS 26, Go 1.26.11. The machine was shared with other virtual machine workloads during the runs
+(load averages of 20 to 65 on 18 cores), so latency tails vary between runs.
+
+## Unit and integration tests
+
+`go test -race ./...` covers each package. The end-to-end tests in `internal/server` use real Unix sockets, the
+control API and the stand-in service. Output: [results/checks.txt](../../results/checks.txt).
+
+| Case | Tests |
+|---|---|
+| The agent reaches the service with its pass | `TestAllowWithTaskIdentity`, `TestEndToEnd` |
+| The pass is refused by the service itself | `TestTaskTokenUselessAtService`, upstream `TestScopeAndAudience` |
+| Expired pass | `TestDenials/expired`, `TestExpiryAndRevoke` |
+| Out of scope | `TestDenials/out_of_scope`, `TestMintAccess` |
+| Pass on another task's socket | `TestDenials/wrong_socket`, `TestEndToEnd` |
+| Revoke, including open connections and parked approvals | `TestRevoke`, `TestEndToEnd`, `TestApproval`, `TestApprovedButRevokedMeanwhile` |
+| Approval: approve, deny, timeout | `TestApproval`, `TestApprovalTimeout`, `TestApprovalOverControl` |
+| Path tricks refused | `TestDenials/traversal`, `TestDenials/encoded_slash`, `TestCleanPath` |
+| Audit names the task; chain detects edits | `TestDenials`, `TestTamperDetected`, `TestChainResumesAcrossOpens` |
+| Fail closed when the audit log can't be written | `TestAuditFailureFailsClosed` |
+| Token parsing: `alg: none`, HS256, unknown claims, forged signature, other spellings | `TestRejects`, `FuzzVerify` |
+
+`FuzzVerify` ran for 60 seconds, about 13 million inputs. It found no input it accepts other than the token it signed.
+
+## Demo
+
+`scripts/demo.sh` runs every case against the real binary: the daemon, the stand-in service and the sample agent.
+Its last run printed `ALL PASS`, and its audit log verified with every record naming its task. Output:
+[results/demo.txt](../../results/demo.txt).
+
+## Latency
+
+`AID_BENCH=1 go test -run TestLatencyReport -v ./internal/server/` sends 5,000 requests each way after 200 warm-up
+requests, and revokes 200 tasks. Output: [results/latency.txt](../../results/latency.txt).
+
+| What | p50 | p99 |
+|---|---|---|
+| Request straight to the service (loopback TCP) | 141 µs | 375 µs |
+| Agent to broker socket to service | 283 µs | 1.06 ms |
+| Revoke, then the next request is denied | 502 µs | 3.3 ms |
+| Sign one token | 16 µs | |
+| Verify one token | 40 µs | |
+
+The broker adds about 140 µs at p50: one verify, one sign, two audit writes and a second hop. An earlier run under
+heavier load measured 340 µs. The revoke time is the revoke call plus the next request; revoke itself is synchronous.
+
+## Sandbox
+
+`sandbox/gate.sh` runs the agent in a task container with no network, in a Lima VM (Ubuntu 26.04.1, 4 vCPUs, 4 GiB,
+nested virtualization on). The container's root holds only the static binary and a static busybox. Its only mount is
+the task's socket directory. From inside, it checks three things: the agent reaches the service through the socket; a
+TCP connect to the service port fails; and after the host revokes the task, the same running container is cut off.
+Output: [results/sandbox.txt](../../results/sandbox.txt).
+
+| Runtime | Result | Interfaces inside |
+|---|---|---|
+| crun 1.21 | pass | `lo` only |
+| runc 1.4.0 | pass | `lo` only |
+| gVisor, systrap platform | pass | none at all |
+| gVisor, KVM platform (nested KVM) | pass | none at all |
+| Control: crun with the host's network | fails the no-network check, as it must | |
+
+gVisor reaches a host Unix socket only with `--host-uds=open`. The control run exists because a first version of the
+check was vacuous: busybox `nc` has no `-z`, so the probe "failed" even with a network. The control caught it.
+
+## Container start
+
+`sandbox/startup.sh` times `podman run --rm --network=none --rootfs R /bin/true`, 30 runs per runtime after one
+warm-up. Output: [results/startup.txt](../../results/startup.txt).
+
+| Runtime | p50 | p90 |
+|---|---|---|
+| crun | 103 ms | 135 ms |
+| runc | 229 ms | 378 ms |
+| gVisor systrap | 125 ms | 166 ms |
+| gVisor KVM | no result: the VM died | |
+
+## Found: nested KVM kills the VM
+
+On this Mac, repeated gVisor KVM-platform container starts kill the whole Lima VM. Virtualization.framework moves it
+to an error state ("The virtual machine is no longer live"). It happened twice: once in the start loop above, and
+again on a fresh boot after about 10 starts. Single runs passed every time. Output:
+[results/kvm-nested-crash.txt](../../results/kvm-nested-crash.txt). The next step is the same loop on an x86 machine
+with real KVM, to tell a macOS nested-virtualization bug from a gVisor one.
+
+## Not yet run
+
+- Firecracker and Kata, and the KVM start loop on bare-metal KVM.

@@ -1,0 +1,36 @@
+# Nested KVM on macOS vz: gVisor's KVM platform kills the Lima VM after about 10 container starts
+# Host: Apple M5 Pro, macOS 26.7.3, Lima 2.3.0; guest Ubuntu 26.04.1, kernel 7.0.0-38-generic, runsc release-20261123.2, podman 5.7.0
+
+## Run 1: sandbox/startup.sh 30 crun runc runsc-systrap runsc-kvm (results/startup.txt). crun, runc and systrap finished; the VM died during runsc-kvm:
+[VZ] - vm state change: `VirtualMachineStateError`  2026-11-29T18:49:38-07:00
+tcpproxy: ... Error Domain=VZErrorDomain Code=3 Description="Invalid virtual machine state. The virtual machine is no longer live."
+First restart: VZErrorDomain Code=1 "Internal Virtualization error. The virtual machine failed to start." Second restart, 20 s later: OK.
+
+## Run 2: fresh boot (running at 18:51:07), then sandbox/startup.sh 30 runsc-kvm alone (bash -x, filtered):
+# 2026-11-30T01:51:22Z repro: startup.sh 30 runsc-kvm alone, fresh boot
++ ts=()
++ s=1796003483384487936
++ ts+=($(( ($(date +%s%N) - s) / 1000000 )))
++ s=1796003483538272408
++ ts+=($(( ($(date +%s%N) - s) / 1000000 )))
++ s=1796003483714738694
++ ts+=($(( ($(date +%s%N) - s) / 1000000 )))
++ s=1796003483971010668
++ ts+=($(( ($(date +%s%N) - s) / 1000000 )))
++ s=1796003484153767453
++ ts+=($(( ($(date +%s%N) - s) / 1000000 )))
++ s=1796003484314065699
++ ts+=($(( ($(date +%s%N) - s) / 1000000 )))
++ s=1796003484470493694
++ ts+=($(( ($(date +%s%N) - s) / 1000000 )))
++ s=1796003484625359734
++ ts+=($(( ($(date +%s%N) - s) / 1000000 )))
++ s=1796003484773909054
++ ts+=($(( ($(date +%s%N) - s) / 1000000 )))
++ s=1796003484913685801
+exit 
+completed timed starts before the VM died: 10 (plus 1 warm-up)
+ha.stderr.log: {"level":"info","msg":"[VZ] - vm state change: running","time":"2026-11-29T18:51:07-07:00"}
+ha.stderr.log: {"level":"debug","msg":"[VZ] - vm state change: `VirtualMachineStateError`","time":"2026-11-29T18:51:24-07:00"}
+
+## Not affected: single runsc-kvm runs. sandbox/gate.sh ran runsc-kvm once per run, three times, and each passed (results/sandbox.txt).

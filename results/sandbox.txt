@@ -1,0 +1,60 @@
+# 2026-11-30T01:48:52Z, VM agent-identity-sandbox
+Linux 7.0.0-38-generic
+kvm: /dev/kvm
+podman version 5.7.0
+crun version 1.21
+runc version 1.4.0-0ubuntu1
+runsc version release-20261123.2
+
+## runtime: crun
+task task_01M8N280P11YC048KVB2SBWFX7
+[host] revoked task_01M8N280P11YC048KVB2SBWFX7
+[in] mounts under /run/identity: identity.sock
+[in] interfaces: 1: lo 
+[in] via socket: 200 {"notes":[],"task":"task_01M8N280P11YC048KVB2SBWFX7"}
+[in] direct TCP to 127.0.0.1:18182: refused (no network)
+[in] after revoke: agentbox-identity: Get "http://broker/svc/notes/notes": dial unix /run/identity/identity.sock: connect: no such file or directory
+container run: 3165 ms, exit 0
+PASS crun
+
+## runtime: runc
+task task_01M8N283SRZ3VHXR7ERZEBWVJX
+[host] revoked task_01M8N283SRZ3VHXR7ERZEBWVJX
+[in] mounts under /run/identity: identity.sock
+[in] interfaces: 1: lo 
+[in] via socket: 200 {"notes":[],"task":"task_01M8N283SRZ3VHXR7ERZEBWVJX"}
+[in] direct TCP to 127.0.0.1:18182: refused (no network)
+[in] after revoke: agentbox-identity: Get "http://broker/svc/notes/notes": dial unix /run/identity/identity.sock: connect: no such file or directory
+container run: 3286 ms, exit 0
+PASS runc
+
+## runtime: runsc-systrap
+task task_01M8N28717GXTXFA4GNEEM96PF
+[host] revoked task_01M8N28717GXTXFA4GNEEM96PF
+[in] mounts under /run/identity: identity.sock
+[in] interfaces: 
+[in] via socket: 200 {"notes":[],"task":"task_01M8N28717GXTXFA4GNEEM96PF"}
+[in] direct TCP to 127.0.0.1:18182: refused (no network)
+[in] after revoke: agentbox-identity: Get "http://broker/svc/notes/notes": dial unix /run/identity/identity.sock: connect: no such file or directory
+container run: 3373 ms, exit 0
+PASS runsc-systrap
+
+## runtime: runsc-kvm
+task task_01M8N28AC9YS3XJ6391V5M8ESM
+[host] revoked task_01M8N28AC9YS3XJ6391V5M8ESM
+[in] mounts under /run/identity: identity.sock
+[in] interfaces: 
+[in] via socket: 200 {"notes":[],"task":"task_01M8N28AC9YS3XJ6391V5M8ESM"}
+[in] direct TCP to 127.0.0.1:18182: refused (no network)
+[in] after revoke: agentbox-identity: Get "http://broker/svc/notes/notes": dial unix /run/identity/identity.sock: connect: no such file or directory
+container run: 3645 ms, exit 0
+PASS runsc-kvm
+
+## control: crun with --network=host (must fail the no-network check)
+[in] mounts under /run/identity: identity.sock
+[in] via socket: 200 {"notes":[],"task":"task_01M8N28DYXP89Q01J0GTG197T4"}
+[in] service port reachable: FAIL
+PASS control (exit 12: the probe sees a network when there is one)
+
+ok: 20 records, chain intact
+access records naming a task: 5

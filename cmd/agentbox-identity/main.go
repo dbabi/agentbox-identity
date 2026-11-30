@@ -1,0 +1,289 @@
+// Command agentbox-identity runs and drives agentbox-identity: the daemon, the stand-in service, the sample agent and the control CLI.
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/dbabi/agentbox-identity/internal/approval"
+	"github.com/dbabi/agentbox-identity/internal/audit"
+	"github.com/dbabi/agentbox-identity/internal/authority"
+	"github.com/dbabi/agentbox-identity/internal/broker"
+	"github.com/dbabi/agentbox-identity/internal/ids"
+	"github.com/dbabi/agentbox-identity/internal/policy"
+	"github.com/dbabi/agentbox-identity/internal/server"
+	"github.com/dbabi/agentbox-identity/internal/upstream"
+)
+
+const usage = `usage:
+  agentbox-identity serve    -dir D -policy P [-listen 127.0.0.1:18180] [-audit F] [-approval-timeout 60s]
+  agentbox-identity upstream [-listen 127.0.0.1:18182] [-issuer http://127.0.0.1:18180] [-name notes]
+  agentbox-identity task create -dir D [-id task_<ULID>] [-scope S]... [-ttl 5m]
+  agentbox-identity task list|revoke -dir D [ID]
+  agentbox-identity approvals -dir D
+  agentbox-identity approve|deny -dir D ID
+  agentbox-identity agent -socket S METHOD PATH [BODY]     (token from $AGENTBOX_TASK_TOKEN)
+  agentbox-identity audit verify FILE
+`
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	var err error
+	args := os.Args[2:]
+	switch os.Args[1] {
+	case "serve":
+		err = serve(args)
+	case "upstream":
+		err = runUpstream(args)
+	case "task":
+		err = task(args)
+	case "approvals":
+		err = control(args, "GET", func(string) string { return "/approvals" }, false)
+	case "approve", "deny":
+		verb := os.Args[1]
+		err = control(args, "POST", func(id string) string { return "/approvals/" + id + "/" + verb }, true)
+	case "agent":
+		err = agent(args)
+	case "audit":
+		err = auditCmd(args)
+	default:
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "agentbox-identity:", err)
+		os.Exit(1)
+	}
+}
+
+func serve(args []string) error {
+	fs := flag.NewFlagSet("serve", flag.ExitOnError)
+	dir := fs.String("dir", "", "runtime directory for sockets")
+	polPath := fs.String("policy", "", "policy file")
+	listen := fs.String("listen", "127.0.0.1:18180", "discovery listener (loopback only)")
+	auditPath := fs.String("audit", "", "audit log (default DIR/audit.jsonl)")
+	timeout := fs.Duration("approval-timeout", time.Minute, "how long a request waits for a human")
+	_ = fs.Parse(args)
+	if *dir == "" || *polPath == "" {
+		return errors.New("-dir and -policy are required")
+	}
+	if err := loopbackOnly(*listen); err != nil {
+		return err
+	}
+	f, err := os.Open(*polPath)
+	if err != nil {
+		return err
+	}
+	pol, err := policy.Load(f)
+	f.Close()
+	if err != nil {
+		return fmt.Errorf("policy: %w", err)
+	}
+	if *auditPath == "" {
+		*auditPath = *dir + "/audit.jsonl"
+	}
+	if err := os.MkdirAll(*dir, 0o700); err != nil {
+		return err
+	}
+	lg, err := audit.Open(*auditPath)
+	if err != nil {
+		return err
+	}
+	defer lg.Close()
+	a, err := authority.New("http://" + *listen)
+	if err != nil {
+		return err
+	}
+	b := &broker.Broker{Auth: a, Policy: pol, Approvals: approval.NewQueue(), Log: lg, ApprovalTimeout: *timeout}
+	s, err := server.New(*dir, b)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	cl, err := server.Listen(s.ControlPath())
+	if err != nil {
+		return err
+	}
+	dl, err := net.Listen("tcp", *listen)
+	if err != nil {
+		return err
+	}
+	ds := &http.Server{Handler: a.DiscoveryHandler(), ReadHeaderTimeout: 5 * time.Second}
+	go func() { _ = ds.Serve(dl) }()
+	go func() {
+		for range time.Tick(time.Second) {
+			s.Sweep(time.Now())
+		}
+	}()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go func() { <-ctx.Done(); cl.Close(); ds.Close() }()
+	fmt.Fprintf(os.Stderr, "agentbox-identity: issuer %s, control %s, audit %s\n", a.Issuer, s.ControlPath(), *auditPath)
+	return s.ServeControl(cl)
+}
+
+func runUpstream(args []string) error {
+	fs := flag.NewFlagSet("upstream", flag.ExitOnError)
+	listen := fs.String("listen", "127.0.0.1:18182", "listener (loopback only)")
+	issuer := fs.String("issuer", "http://127.0.0.1:18180", "issuer URL")
+	name := fs.String("name", "notes", "service name; its audience is svc:NAME")
+	_ = fs.Parse(args)
+	if err := loopbackOnly(*listen); err != nil {
+		return err
+	}
+	svc := &upstream.Service{Name: *name, Issuer: *issuer, Keys: upstream.FetchKeys(&http.Client{Timeout: 5 * time.Second}, *issuer), Now: time.Now}
+	l, err := net.Listen("tcp", *listen)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "agentbox-identity: upstream %q on %s\n", *name, *listen)
+	return (&http.Server{Handler: svc, ReadHeaderTimeout: 5 * time.Second}).Serve(l)
+}
+
+func loopbackOnly(addr string) error {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return err
+	}
+	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+		return fmt.Errorf("%s: listeners must bind a loopback IP", addr)
+	}
+	return nil
+}
+
+type multi []string
+
+func (m *multi) String() string     { return strings.Join(*m, ",") }
+func (m *multi) Set(s string) error { *m = append(*m, s); return nil }
+
+func actor() string {
+	if u := os.Getenv("USER"); u != "" {
+		return u
+	}
+	return "unknown"
+}
+
+func task(args []string) error {
+	if len(args) == 0 {
+		return errors.New("task create|list|revoke")
+	}
+	switch args[0] {
+	case "create":
+		fs := flag.NewFlagSet("task create", flag.ExitOnError)
+		dir := fs.String("dir", "", "runtime directory")
+		id := fs.String("id", "", "agentbox task id (task_<ULID>); default: a new one")
+		ttl := fs.String("ttl", "5m", "token lifetime")
+		var scopes multi
+		fs.Var(&scopes, "scope", "scope to grant (repeat)")
+		_ = fs.Parse(args[1:])
+		if *id == "" {
+			*id = ids.NewTask()
+		}
+		return post(*dir, "/tasks", server.CreateReq{ID: *id, Scopes: scopes, TTL: *ttl, Actor: actor()})
+	case "list":
+		return control(args[1:], "GET", func(string) string { return "/tasks" }, false)
+	case "revoke":
+		return control(args[1:], "POST", func(id string) string { return "/tasks/" + id + "/revoke" }, true)
+	}
+	return fmt.Errorf("unknown task command %q", args[0])
+}
+
+func control(args []string, method string, path func(string) string, needID bool) error {
+	fs := flag.NewFlagSet("control", flag.ExitOnError)
+	dir := fs.String("dir", "", "runtime directory")
+	_ = fs.Parse(args)
+	id := fs.Arg(0)
+	if needID && id == "" {
+		return errors.New("missing id")
+	}
+	if method == "GET" {
+		return do(*dir, method, path(id), nil)
+	}
+	return post(*dir, path(id), server.DecideReq{Actor: actor()})
+}
+
+func post(dir, path string, body any) error {
+	b, _ := json.Marshal(body)
+	return do(dir, "POST", path, b)
+}
+
+func do(dir, method, path string, body []byte) error {
+	if dir == "" {
+		return errors.New("-dir is required")
+	}
+	req, _ := http.NewRequest(method, "http://unix"+path, bytes.NewReader(body))
+	resp, err := server.UnixClient(dir + "/svc.sock").Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	out, _ := io.ReadAll(resp.Body)
+	os.Stdout.Write(out)
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func agent(args []string) error {
+	fs := flag.NewFlagSet("agent", flag.ExitOnError)
+	sock := fs.String("socket", "", "the task's broker socket")
+	_ = fs.Parse(args)
+	if *sock == "" || fs.NArg() < 2 {
+		return errors.New("agent -socket S METHOD PATH [BODY]")
+	}
+	var body io.Reader
+	if fs.NArg() > 2 {
+		body = strings.NewReader(fs.Arg(2))
+	}
+	req, err := http.NewRequest(fs.Arg(0), "http://broker"+fs.Arg(1), body)
+	if err != nil {
+		return err
+	}
+	if tok := os.Getenv("AGENTBOX_TASK_TOKEN"); tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, err := server.UnixClient(*sock).Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	out, _ := io.ReadAll(resp.Body)
+	fmt.Printf("%d %s", resp.StatusCode, out)
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	return nil
+}
+
+func auditCmd(args []string) error {
+	if len(args) != 2 || args[0] != "verify" {
+		return errors.New("audit verify FILE")
+	}
+	f, err := os.Open(args[1])
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	n, err := audit.Verify(f)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("ok: %d records, chain intact\n", n)
+	return nil
+}

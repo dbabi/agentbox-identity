@@ -1,0 +1,259 @@
+// Package server runs the daemon: the control socket (for the human or orchestrator), one broker socket per task (for
+// the agent), and the issuer's discovery endpoints on loopback (for services).
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/dbabi/agentbox-identity/internal/audit"
+	"github.com/dbabi/agentbox-identity/internal/broker"
+)
+
+// maxSockPath is sun_path's limit on macOS (104) less the NUL; Linux allows 107.
+const maxSockPath = 103
+
+// Server owns the sockets.
+type Server struct {
+	Dir    string
+	Broker *broker.Broker
+
+	mu    sync.Mutex
+	socks map[string]*http.Server
+}
+
+// New prepares dir (mode 0700) and its t/ subdirectory. The layout follows agentbox's brokers: on a box, dir is
+// /run/agentbox-identity, the control socket is the svc socket rootd uses to register and revoke tasks, and each task
+// gets t/<task>/identity.sock, the only path its container sees.
+func New(dir string, b *broker.Broker) (*Server, error) {
+	if err := os.MkdirAll(filepath.Join(dir, "t"), 0o711); err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		return nil, err
+	}
+	return &Server{Dir: dir, Broker: b, socks: map[string]*http.Server{}}, nil
+}
+
+// ControlPath is the control (svc) socket.
+func (s *Server) ControlPath() string { return filepath.Join(s.Dir, "svc.sock") }
+
+// TaskPath is the broker socket of one task.
+func (s *Server) TaskPath(id string) string { return filepath.Join(s.Dir, "t", id, "identity.sock") }
+
+// Listen opens a Unix socket at path with mode 0600, replacing a stale one.
+func Listen(path string) (net.Listener, error) {
+	if len(path) > maxSockPath {
+		return nil, fmt.Errorf("socket path too long (%d > %d): %s", len(path), maxSockPath, path)
+	}
+	_ = os.Remove(path)
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		l.Close()
+		return nil, err
+	}
+	return l, nil
+}
+
+func newHTTPServer(h http.Handler) *http.Server {
+	return &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 30 * time.Second}
+}
+
+// ServeControl serves the control API until l closes.
+func (s *Server) ServeControl(l net.Listener) error {
+	err := newHTTPServer(s.ControlHandler()).Serve(l)
+	if errors.Is(err, http.ErrServerClosed) || errors.Is(err, net.ErrClosed) {
+		return nil
+	}
+	return err
+}
+
+// CreateReq is the body of POST /tasks.
+type CreateReq struct {
+	ID     string   `json:"id"`
+	Scopes []string `json:"scopes"`
+	TTL    string   `json:"ttl"` // a Go duration, such as "5m"
+	Actor  string   `json:"actor"`
+}
+
+// CreateResp is its reply. The token is shown once and never stored.
+type CreateResp struct {
+	Task    string    `json:"task"`
+	Token   string    `json:"token"`
+	Socket  string    `json:"socket"`
+	Expires time.Time `json:"expires"`
+}
+
+// DecideReq is the body of approve, deny and revoke.
+type DecideReq struct {
+	Actor string `json:"actor"`
+}
+
+// ControlHandler is the control API. Only the socket's owner can reach it (mode 0600), so the actor field is the
+// owner's own label, not an authenticated name.
+func (s *Server) ControlHandler() http.Handler {
+	b := s.Broker
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /tasks", func(w http.ResponseWriter, r *http.Request) {
+		var req CreateReq
+		if !decode(w, r, &req) {
+			return
+		}
+		ttl, err := time.ParseDuration(req.TTL)
+		if err != nil {
+			fail(w, http.StatusBadRequest, "bad ttl")
+			return
+		}
+		tok, t, err := b.Auth.CreateTask(req.ID, req.Scopes, ttl)
+		if err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		path, err := s.openTask(t.ID)
+		if err != nil {
+			_ = b.Auth.Revoke(t.ID)
+			fail(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		_ = b.Log.Write(audit.Event{Type: "task_create", Task: t.ID, Jti: t.Jti, Scope: strings.Join(t.Scopes, " "), Actor: req.Actor})
+		reply(w, http.StatusCreated, CreateResp{Task: t.ID, Token: tok, Socket: path, Expires: t.Expires})
+	})
+	mux.HandleFunc("GET /tasks", func(w http.ResponseWriter, r *http.Request) { reply(w, 200, b.Auth.Tasks()) })
+	mux.HandleFunc("POST /tasks/{id}/revoke", func(w http.ResponseWriter, r *http.Request) {
+		var req DecideReq
+		if !decode(w, r, &req) {
+			return
+		}
+		id := r.PathValue("id")
+		if err := s.Revoke(id, req.Actor); err != nil {
+			fail(w, http.StatusNotFound, err.Error())
+			return
+		}
+		reply(w, 200, map[string]string{"revoked": id})
+	})
+	mux.HandleFunc("GET /approvals", func(w http.ResponseWriter, r *http.Request) { reply(w, 200, b.Approvals.List()) })
+	for verb, ok := range map[string]bool{"approve": true, "deny": false} {
+		mux.HandleFunc("POST /approvals/{id}/"+verb, func(w http.ResponseWriter, r *http.Request) {
+			var req DecideReq
+			if !decode(w, r, &req) {
+				return
+			}
+			a, err := b.Approvals.Decide(r.PathValue("id"), ok)
+			if err != nil {
+				fail(w, http.StatusNotFound, err.Error())
+				return
+			}
+			_ = b.Log.Write(audit.Event{Type: "approval_decide", Task: a.Task, Approval: a.ID, Decision: map[bool]string{true: "allow", false: "deny"}[ok], Service: a.Service, Method: a.Method, Path: a.Path, Scope: a.Scope, Actor: req.Actor})
+			reply(w, 200, a)
+		})
+	}
+	return mux
+}
+
+// Revoke revokes a task, denies its parked approvals and closes its socket, which also drops open connections.
+func (s *Server) Revoke(id, actor string) error {
+	if err := s.Broker.Auth.Revoke(id); err != nil {
+		return err
+	}
+	n := s.Broker.Approvals.DenyTask(id)
+	s.closeTask(id)
+	return s.Broker.Log.Write(audit.Event{Type: "task_revoke", Task: id, Actor: actor, Reason: fmt.Sprintf("denied %d pending", n)})
+}
+
+func (s *Server) openTask(id string) (string, error) {
+	if err := os.Mkdir(filepath.Dir(s.TaskPath(id)), 0o700); err != nil {
+		return "", err
+	}
+	path := s.TaskPath(id)
+	l, err := Listen(path)
+	if err != nil {
+		return "", err
+	}
+	srv := newHTTPServer(s.Broker.Handler(id))
+	s.mu.Lock()
+	s.socks[id] = srv
+	s.mu.Unlock()
+	go func() { _ = srv.Serve(l) }()
+	return path, nil
+}
+
+func (s *Server) closeTask(id string) {
+	s.mu.Lock()
+	srv := s.socks[id]
+	delete(s.socks, id)
+	s.mu.Unlock()
+	if srv != nil {
+		_ = srv.Close()
+		_ = os.RemoveAll(filepath.Dir(s.TaskPath(id)))
+	}
+}
+
+// Sweep closes the sockets of expired tasks. Their tokens already fail; this only tidies up.
+func (s *Server) Sweep(now time.Time) {
+	for _, t := range s.Broker.Auth.Tasks() {
+		if now.After(t.Expires) {
+			s.mu.Lock()
+			_, open := s.socks[t.ID]
+			s.mu.Unlock()
+			if open {
+				s.closeTask(t.ID)
+				_ = s.Broker.Log.Write(audit.Event{Type: "task_expire", Task: t.ID})
+			}
+		}
+	}
+}
+
+// Close closes every task socket.
+func (s *Server) Close() {
+	s.mu.Lock()
+	ids := make([]string, 0, len(s.socks))
+	for id := range s.socks {
+		ids = append(ids, id)
+	}
+	s.mu.Unlock()
+	for _, id := range ids {
+		s.closeTask(id)
+	}
+}
+
+func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16))
+	d.DisallowUnknownFields()
+	if err := d.Decode(v); err != nil {
+		fail(w, http.StatusBadRequest, "bad json: "+err.Error())
+		return false
+	}
+	return true
+}
+
+func reply(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func fail(w http.ResponseWriter, code int, msg string) {
+	reply(w, code, map[string]string{"error": msg})
+}
+
+// UnixClient is an HTTP client that dials the Unix socket at path for every request; the URL host is ignored.
+func UnixClient(path string) *http.Client {
+	return &http.Client{Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "unix", path)
+		},
+	}}
+}
