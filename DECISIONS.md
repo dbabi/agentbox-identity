@@ -9,9 +9,9 @@ Each entry: what was decided and why. Newest last.
 | Account needed | None | None with Headscale; Tailscale's own control plane needs one |
 | Unit of identity | A signed token | A WireGuard node key |
 | What policy sees | Method, path, scope, per request | IP, port and tag, per connection |
-| Revoke | Next request fails (p50 502 µs, [Testing-and-Gates](docs/wiki/Testing-and-Gates.md#latency)) | Remove the node; open WireGuard sessions may linger until the control plane pushes the change |
+| Revoke | Next request fails (p50 1.14 ms, [results/latency.txt](results/latency.txt)) | Remove the node; open WireGuard sessions may linger until the control plane pushes the change |
 | Human approval of one request | Natural: the broker parks it | Hard: the network layer has no request to park |
-| Cost per task | One signature (16 µs, [Testing-and-Gates](docs/wiki/Testing-and-Gates.md#latency)) | A node registration, a key pair and a userspace WireGuard stack |
+| Cost per task | One signature (26.5 µs, [results/latency.txt](results/latency.txt)) | A node registration, a key pair and a userspace WireGuard stack |
 | Fits agentbox | Yes: agentbox containers are Network=none and already reach brokers on Unix sockets | Needs a network inside the sandbox, which agentbox removes on purpose |
 | Strong when | The service speaks HTTP and you want per-request policy | The service speaks raw TCP (databases, SSH) |
 
@@ -39,7 +39,7 @@ socket. So a revoked token says `revoked` on every socket.
 
 ## 4. Hand-rolled EdDSA JWT, no JWT library
 
-About 200 lines on `crypto/ed25519`. It accepts one algorithm, one header shape, one audience and known claims only:
+About 250 lines on `crypto/ed25519`. It accepts one algorithm, one header shape, one audience and known claims only:
 the header and claims must be the exact JSON the issuer writes, so unknown or repeated names, names in another case and
 trailing data are rejected. Base64 is strict and may not hold CR or LF, which Go's decoder skips, so one token has
 exactly one spelling. A general JWT library would bring algorithm agility, the source of the classic `alg: none` and
@@ -73,7 +73,7 @@ A matching request waits (default 60 s) until a human runs `agentbox-identity ap
 checks the token again, because the task may have been revoked or expired while it waited. Revoke denies every parked
 request of the task. It also denies one that parks later: a request can pass its token check just before the revoke,
 and park just after it. The `task_revoke` record counts both. Rejected for v0: approving a rule for the rest of a
-task's life; easy to add later.
+task's life; easy to add later, and planned for milestone 5 (#14).
 
 A task can have at most 10 requests waiting. One more gets 429 `approval_limit` without waiting. A request takes its
 place before the broker reads its body, so one whose body is still on its way counts too. Without the cap, one task
@@ -105,10 +105,10 @@ off, as when the service cuts it short or a revoke closes the connection, that r
 request's records name the task whose socket it came in on (`socket`). They also name the token's task (`task`)
 when its signature is valid. That holds even for an expired pass or an access token. A token without a valid
 signature names no task, so a forged one can't put a task's name in the log. Limit: dropping the tail of the file
-can't be detected from the file alone; agentbox seals segments for that, which is out of scope here. Other changes
-can't be detected from the file either: an edit of the last line, lines added at the end with the next seq and prev,
-and an edit, deletion or insertion of any line with seq and prev written again for every line after it. The chain has
-no key, and no line holds the hash of the last one. So anyone who can write the file, such as the daemon's user or
+can't be detected from the file alone; agentbox seals segments for that, and milestone 3 anchors the tail in the
+systemd journal instead (#13). Other changes can't be detected from the file either: an edit of the last line, lines
+added at the end with the next seq and prev, and an edit, deletion or insertion of any line with seq and prev written
+again for every line after it. The chain has no key, and no line holds the hash of the last one. So anyone who can write the file, such as the daemon's user or
 root, can make these changes. The running daemon keeps the last hash in memory and appends to the file it opened, so
 its next record breaks the chain after such a change to that file. A restart before that record takes the changed file
 as it is. An edited copy moved over the file, as `sed -i` does, is a new file: the daemon goes on appending to the old
@@ -121,8 +121,9 @@ reports the revoke and gives the error in `audit_error`.
 
 A record's `path` is what the broker sends after the service's base URL: the escaped path and the query. An approval
 request shows the human the same. A decoded path would show an escaped `?` as the start of a query, and leave the real
-query out. Go's reverse proxy drops query parameters that don't parse, such as one with a `;`. The broker drops them
-before it logs the request, so the records and the approval match what is sent. A byte outside ASCII must be
+query out. Go's reverse proxy drops query parameters that don't parse, such as one with a `;`. The broker re-encodes the query
+the same way before it logs the request: it drops those parameters and sorts the rest by key. So the records and the
+approval match what is sent. A byte outside ASCII must be
 percent-encoded, in the query as in the path, or the request gets 400 `bad_path`. Unencoded, such bytes could be
 invisible in the approval, or spell a Cyrillic letter that looks like a Latin one. The log and the control socket's
 replies write `&`, `<` and `>` as they are, not as JSON escapes. A request refused before the broker strips
@@ -152,7 +153,8 @@ So `serve` refuses an audit log under `/run` unless it is given `-volatile-audit
 ## 9. Control socket is mode 0600, and the actor is self-asserted
 
 Only the socket's owner can create, approve or revoke. The `actor` in the audit log is the caller's `$USER`, not an
-authenticated name. In agentbox the control side would sit behind rootd, which knows the peer uid.
+authenticated name. In agentbox the control side would sit behind rootd, which knows the peer uid. Milestone 3 records
+the caller's uid from the kernel (#12), and milestone 4 gives operators a group for the socket (#91).
 
 ## 10. Listeners: loopback TCP and Unix sockets only
 
@@ -171,20 +173,24 @@ last minute, not every task since the daemon started. The pass of a dropped task
 revoke can still wait for that request. Each second the sweep closes the sockets of expired tasks. It finds them among
 the open sockets, so the lock every request takes is held only to drop ended tasks.
 
+Those ids still add 26 bytes per task for the daemon's life. Milestone 3 bounds them (#86): the daemon keeps an ended
+id only until its pass can no longer verify. The id can then be created again. The old pass has expired by then, and
+its `jti` matches no new grant, so it still can't come back to life.
+
 ## 12. Part of the agentbox family
 
 The project is named agentbox-identity and follows agentbox's conventions wherever they exist, so it can drop into a
 box later without renames:
 
 - **Task ids** are agentbox's `task_<ULID>` (code copied from agentbox's `internal/ids`). The issuer refuses any other
-  form, so the id rootd mints is the id in the pass and in every audit record. `task create` mints one when none is given.
+  form, so the id rootd mints is the id in the pass and in the audit records of the task. `task create` mints one when none is given.
 - **Socket layout** is agentbox's broker layout: `<dir>/t/<task>/identity.sock` for the agent, `<dir>/svc.sock` for
   task registration and revoke. On a box, `<dir>` is `/run/agentbox-identity`. The audit log is in
   `/var/lib/agentbox-identity`, as agentbox keeps its own in `/var/lib/agentbox/audit`.
 - **Names:** the binary is `agentbox-identity`, the broker audience `agentbox-identity-broker`, the token variable
   `AGENTBOX_TASK_TOKEN`.
-- **Docs** follow agentbox's `docs/STYLE.md`, copied with its lint. Evidence lives only in
-  `docs/wiki/Testing-and-Gates.md`.
+- **Docs** follow agentbox's `docs/STYLE.md`, copied with its lint. The raw output of each run lives in `results/`,
+  and `docs/wiki/Testing-and-Gates.md` sums it up.
 - **Art** is Snib, agentbox's mascot, in a new badge pose, built with agentbox's palette and tools (copied into `art/`).
 
 VMs, containers and temp files keep the `agent-identity` prefix, so they are easy to tell apart from agentbox's own.
@@ -214,11 +220,12 @@ crun with one thing changed:
 The first network probe was vacuous (busybox `nc` has no `-z`), and the control run caught that.
 
 Limit: the agent runs as root inside the container, because the socket is mode 0600 and owned by the daemon's user.
-agentbox gives each agent a group (`ag-<agent>`) and the socket mode 0660; that comes with the integration.
+agentbox gives each agent a group (`ag-<agent>`) and the socket mode 0660; milestone 3 does the same (#11, see 22).
 
 ## 14. A rate limit on each task socket
 
-Every request leaves an audit record, even one with no token, which costs the broker no crypto. Without a limit, one
+Every request the broker sees leaves an audit record, even one with no token, which costs the broker no crypto.
+net/http refuses a request over the header cap, and a connection over the cap, before the broker sees them. Without a limit, one
 task could grow the log as fast as its socket answers, until the disk is full. Fail closed would then refuse every
 other task's requests too. So each task socket has a token bucket: a burst of 20 requests, then 10 a second. It is the
 first check, so it counts every request: with or without a pass, allowed or denied. A request over the limit gets 429
@@ -250,6 +257,7 @@ outside the lock, so it holds up no create, and no revoke of another task.
 ## 16. Limits on every listener
 
 The daemon's file descriptors and memory serve every task and the control socket, so no one client may hold them all.
+The control socket has header and idle timeouts only, so far; #85 adds the rest.
 Without limits, an agent could keep its connections open for good. A local process could hold so many that
 `task revoke` failed.
 
@@ -285,7 +293,8 @@ each dir before it makes anything in it. So it refuses any other dir, makes noth
 nothing in it. Setting the mode itself would turn a slip such as `-dir /tmp`, run as root, into a host where other
 users lose `/tmp`. A dir that another user made, or could rename, would let that user swap the sockets in it. A new
 socket gets mode 0600 only just after it is made, so others must not reach the dir at all. A dir that `serve` makes
-itself is mode 0700, as is each missing dir above it.
+itself is mode 0700, as is each missing dir above it. Milestone 3 moves to mode 0711, with sockets made in their
+final mode (see 22).
 
 `serve` makes `-dir` absolute, so the socket a create names works from any working dir. At start it checks that a
 task socket fits in the 103 bytes that macOS allows for a socket path. That limits `-dir` to 55 bytes, and a longer one
@@ -310,3 +319,56 @@ too. Otherwise `task revoke A B` would revoke only A and exit 0.
 When a reply breaks off, the CLI prints none of it and exits 1. It also exits 1 when it can't write a reply. So a
 script that checks only for `200 ` at the start of the output still sees a broken reply. The exit code matters most
 for `task create`, whose reply holds the only copy of the pass.
+
+## 19. v1 is option A, installable by strangers
+
+v1 is the HTTP broker, finished to the point where someone who didn't build it can install it, put a real service
+behind it, and trust its audit log: signed releases, a hardened service unit, `doctor`, TLS to services, a `verify`
+package, benchmarks, an attack suite and an outside review. The design is `docs/design/ARCHITECTURE.md`, the plan and
+its gates `docs/design/PLAN.md`, and the GitHub milestones carry the same gates, as agentbox's do.
+
+Out of v1: option B (#15) and the agentbox integration (#16, #17). Option B would add a large dependency tree and a
+network inside the sandbox for raw-TCP services, which few agent tasks need first. The integration needs changes in
+agentbox, and the control socket is already shaped for rootd to call. Both stay open, labeled `post-v1`.
+
+## 20. Services on other hosts: a published issuer URL behind a TLS front
+
+Discovery listens on loopback only, and `iss` is `http://127.0.0.1:18180`, so only a service on the daemon's host can
+fetch the keys. Real services often run elsewhere. The daemon still listens on loopback only (see 10). Instead,
+`serve -issuer-url https://...` sets `iss` and `jwks_uri` to a published URL. A TLS reverse proxy that the operator
+runs serves that URL, with only the two discovery paths. So the daemon holds no certificate and opens no port beyond
+loopback. A copied JWKS would not do, because the key changes at every start (see 5). A service fetches the keys
+again when a token names a key it lacks, so it follows the daemon's restarts. Milestone 5 (#92).
+
+## 21. On Linux, systemd holds the discovery port and the control socket across restarts
+
+Nothing authenticates discovery, on loopback either. While the daemon is down (a crash, a restart, an upgrade, the
+check of the log at start), any local user can bind 127.0.0.1:18180 and serve its own keys. A service that fetches
+keys again on an unknown kid, as it must to follow restarts (see 5 and 20), would then accept that user's tokens, for
+any service and scope. So on Linux, systemd socket units hold the discovery port and `svc.sock`, and `serve` takes
+them from systemd: no other process can bind the port while the daemon is down. Milestone 4 (#90). macOS is a
+development platform and stays open to this; the docs say so.
+
+The service sets `RuntimeDirectoryPreserve=yes`. By default systemd removes the runtime dir when the service stops,
+and `svc.sock` with it, so the socket unit would hold a socket that no path reaches. A `tmpfiles.d` entry makes the
+dir at boot, owned by the daemon's user. If the socket unit made it, root would own it, and the service's start would
+hand `svc.sock` to the daemon's group.
+
+## 22. The runtime dir takes agentbox's broker layout: 0711, with a group per task
+
+As built, the runtime dir and each task dir are 0700, and each socket is 0600. So only root and the daemon's user can
+reach a task's socket. A rootless runtime run as another user can't reach it, and agentbox itself starts each task
+with rootless podman as the agent's user. So milestone 3 moves to agentbox's broker layout (#11). The dir becomes
+0711, as `t/` already is: others may pass through them, but not list or change them. `t/<task>/` is 2750 in the
+agent's group, and the socket is 0660. Sockets are made with their final mode (umask), so passing through the dir
+opens no window. `serve` accepts 0711 and refuses any read or write bit for others. The systemd unit sets
+`RuntimeDirectoryMode=0711` (#63), since `serve` refuses systemd's default, 0755. In milestone 4, `svc.sock` becomes
+0660 in the group `agentbox-identity-admin`, so each operator runs the CLI as themselves and #12 records their uid
+(#91).
+
+Linux lets a process give its file only a group it is in, unless it has `CAP_CHOWN`. Under the systemd unit, the
+daemon's user is in no agent's group. So the unit keeps that one capability (#63), and `task create` uses it to give
+`t/<task>/` the agent's group. Adding the daemon's user to each agent's group would not do. A process gets its groups
+when it starts, so each new group would need a restart, and a restart revokes every task.
+
+On macOS, containers run in a Linux VM, so the daemon runs inside that VM, as the sandbox gate does.

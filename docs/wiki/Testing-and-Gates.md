@@ -4,8 +4,9 @@ This page holds the evidence: what was run, where, and what it showed. The raw o
 
 ## Where it ran
 
-An Apple M5 Pro Mac, macOS 26, Go 1.26.11. The machine was shared with other virtual machine workloads during the runs
-(load averages of 20 to 65 on 18 cores), so latency tails vary between runs.
+An Apple M5 Pro Mac, macOS 26, Go 1.26.11. The machine was shared with other virtual machine workloads during the runs,
+so latency tails vary between runs. Each results file with timings records the load average of its run, from 24 in
+[results/quickstart.txt](../../results/quickstart.txt) to 52 in [results/latency.txt](../../results/latency.txt).
 
 ## Unit and integration tests
 
@@ -25,6 +26,7 @@ audit chain doesn't catch. Output: [results/checks.txt](../../results/checks.txt
 | A task that stalls its body, or doesn't read its reply, holds up no other task's request at the service | upstream `TestStalledTaskHoldsUpNoOther` |
 | Expired pass | `TestDenials/expired`, `TestExpiryAndRevoke`, `TestLastSecondDenied` |
 | Out of scope | `TestDenials/out_of_scope`, `TestMintAccess` |
+| An access token lives 30 s from its mint time, capped at the pass; the stand-in service takes it until 1 s past its `exp`, and no later | `TestMintAccess`, upstream `TestLeeway` |
 | Pass on another task's socket | `TestDenials/wrong_socket`, `TestEndToEnd` |
 | Revoke, including open connections and parked approvals | `TestRevoke`, `TestEndToEnd`, `TestRevokeRacingPark`, `TestRevokeDeniesParkedRequests`, `TestApproval`, `TestApprovedButRevokedMeanwhile` |
 | Revoke with 100 requests in flight lets those already forwarded finish, and refuses the rest | `TestRevokeWithRequestsInFlight`, `TestRevokeWaitsForRequestPastItsCheck`, `TestDrainAfterRevoke` |
@@ -40,6 +42,7 @@ audit chain doesn't catch. Output: [results/checks.txt](../../results/checks.txt
 | `approve` or `deny` after a timeout gets 409; an approval as the wait ends releases the request, or gets 409 | `TestApproveAfterTimeout`, `TestDecideAfterWaitEnded`, `TestDecisionRacesEndOfWait` |
 | A waiting request stops when its agent hangs up, and its record says `approval_cancelled`; when its task expires, the sweep denies it | `TestParkedRequestLeavesWithItsAgent` |
 | A request that needs approval is read before it waits: the service still gets its body, and one over 1 MiB gets 400 `bad_body` | `TestApprovalReadsBodyFirst` |
+| A body over 1 MiB reaches the service cut at 1 MiB. The agent gets the service's answer if it comes first, or 502 once the broker reads past the cap | `TestBodyOverCap` |
 | Path tricks refused: dot segments, `;` parameters such as `..;`, escaped slashes, escapes Go would not write | `TestDenials/traversal`, `TestDenials/encoded_slash`, `TestDenials/parameter_traversal`, `TestDenials/path_parameter`, `TestCleanPath` |
 | The `Authorization` scheme in any case, with one or more spaces after it | `TestBearerScheme` |
 | Audit names the task, and the chain goes on across a restart | `TestDenials`, `TestChainResumesAcrossOpens` |
@@ -80,14 +83,23 @@ audit chain doesn't catch. Output: [results/checks.txt](../../results/checks.txt
 | Containers and temp dirs have the `agent-identity` prefix | `TestAgentIdentityPrefix` |
 | The Quickstart asks for the Go version in `go.mod` and, for `-race` on Linux, a C compiler; it waits for the control socket before `task create` | `TestQuickstartPrerequisites`, `TestQuickstartWaitsForDaemon` |
 | Each time in µs or ms that the docs give matches a value in a results file. The test doesn't check that it is the right one | `TestTimesInResults` |
+| The README, PLAN and this page give the Quickstart time that `results/quickstart.txt` holds | `TestQuickstartTime` |
 | This page gives the number of steps that `scripts/demo.sh` runs | `TestDemoSteps` |
 | This page counts the gate runs under gVisor KVM that `results/sandbox.txt` holds, and each of them passed | `TestKVMGateRuns` |
 | Where the README, DECISIONS, STATUS and this page say what the audit chain doesn't catch, they name changes at the end of the log, and edits, deletions and insertions with every line after them rewritten | `TestAuditLimits` |
 
 `FuzzVerify` replaces one span of a token it signed with up to 16 bytes the fuzzer picks. It fails if `Verify` accepts
 the result. No change outside the signature segment passes the signature check, so the payload parsing and the claim
-checks are not fuzzed. The 60 s run in [results/checks.txt](../../results/checks.txt) tried about 17.4 million
+checks are not fuzzed. The 60 s run in [results/checks.txt](../../results/checks.txt) tried about 15.0 million
 inputs. `Verify` refused every one that differs from the token it signed.
+
+## Code review
+
+A full review of the code ran 8 dimensions in 3 rounds. Each finding went to 3 verifiers: one reproduced it, one tried
+to refute it, one judged its impact. A finding was confirmed when at least 2 of the 3 said it was real: 56 of 57 were,
+30 of them by all 3. By the verifiers' vote, 10 are medium and 46 low, none high. All 56 are fixed in 15 issues (#23
+to #37), one commit each. Two more reviewers checked each fix, one for correctness and tests that fail on the old code,
+one trying to break it, and both passed all 15. Output: [results/review.txt](../../results/review.txt).
 
 ## Demo
 
@@ -103,8 +115,14 @@ Its steps cover these cases, and no others:
 - Every record in the audit log names a task, an expired pass's record names its own task, and the chain verifies.
 
 So path tricks, fail closed, token parsing, approval timeouts and tamper detection, among others, have only the tests
-above. The demo's last run printed `ALL PASS`, and its audit log verified with every record naming its task. That run
-predates the check of the expired pass's record. Output: [results/demo.txt](../../results/demo.txt).
+above. The demo's last run printed `ALL PASS`. Its audit log verified, every record named a task, and B's expired pass
+was logged under B. Output: [results/demo.txt](../../results/demo.txt).
+
+## Quickstart
+
+A fresh `git clone` and `scripts/demo.sh` took 24 s to `ALL PASS` on the Mac above, at a load average of 24. The Go
+build and module caches were empty. Go was already installed, and installing it is not timed. The clean Ubuntu VM and the
+clean macOS account come in milestone 7 (#78). Output: [results/quickstart.txt](../../results/quickstart.txt).
 
 ## Latency
 
@@ -114,18 +132,20 @@ second. Output: [results/latency.txt](../../results/latency.txt).
 
 | What | p50 | p99 |
 |---|---|---|
-| Request straight to the service (loopback TCP) | 141 µs | 375 µs |
-| Agent to broker socket to service | 283 µs | 1.06 ms |
-| Revoke, then the next request is denied | 502 µs | 3.3 ms |
-| Sign one token | 16 µs | |
-| Verify one token | 40 µs | |
+| Request straight to the service (loopback TCP) | 272 µs | 2.32 ms |
+| Agent to broker socket to service | 547 µs | 4.78 ms |
+| Revoke, then the next request is denied | 1.14 ms | 13.0 ms |
+| Sign one token | 26.5 µs | |
+| Verify one token | 109 µs | |
 
-The broker adds about 140 µs at p50: one verify, one sign, two audit writes and a second hop. The revoke time is the
+The broker adds about 276 µs at p50: one verify, one sign, two audit writes and a second hop. No p99 overhead is
+measured yet. The run was on the dev machine at a load average of 48 to 52, so the tails are wide. The planned benchmark (#76, milestone 7) will measure at 1, 10 and 100 concurrent tasks. It will run on a
+4-vCPU Linux VM at load under 1, with each task sending 10 requests a second and audit syncs on. The revoke time is the
 revoke call plus the next request; revoke itself is synchronous.
 
 ## Sandbox
 
-`sandbox/gate.sh` runs the agent in a task container with no network, in a Lima VM (Ubuntu 26.04.1, 4 vCPUs, 4 GiB,
+`sandbox/gate.sh` runs the agent in a task container with no network, in a Lima VM (Ubuntu 26.04, 4 vCPUs, 4 GiB,
 nested virtualization on). `sandbox/lima.yaml` makes the VM, and its first boot installs the container tools. The
 container's root holds only the static binary and a static busybox. Its only mount is the task's socket directory.
 From inside, it checks three things: the agent reaches the service through the socket; a TCP connect to the service
@@ -133,8 +153,10 @@ port fails, and no link but loopback exists; and after the host revokes the task
 off. Three control runs under crun must each fail one check. The host's network fails the TCP check, podman's bridge
 network fails the loopback check, and a run with no revoke fails the revoke check.
 
-The last run was on a VM made from `sandbox/lima.yaml` alone, with the loopback check and all three controls. Output:
-[results/sandbox.txt](../../results/sandbox.txt).
+The last run was on a VM made from `sandbox/lima.yaml` alone, with the command at the top of that file. Commit
+6dc8152 added that run. It had the loopback check and all three controls. Output:
+[results/sandbox.txt](../../results/sandbox.txt). That file records the tool versions and the run, not how the VM was
+made.
 
 | Runtime | Result | Interfaces inside |
 |---|---|---|
@@ -152,7 +174,8 @@ of the check was vacuous: busybox `nc` has no `-z`, so the probe "failed" even w
 ## Container start
 
 `sandbox/startup.sh` times `podman run --rm --network=none --rootfs R /bin/true`, 30 runs per runtime after one
-warm-up. Output: [results/startup.txt](../../results/startup.txt).
+warm-up. These times come from the earlier VM, set up by hand before `sandbox/lima.yaml` installed the tools.
+The host's load average was 44 to 65. Output: [results/startup.txt](../../results/startup.txt).
 
 | Runtime | p50 | p90 |
 |---|---|---|
@@ -173,4 +196,8 @@ from a gVisor one.
 
 ## Not yet run
 
-- Firecracker and Kata, and the KVM start loop on bare-metal KVM.
+- Firecracker and Kata, and the KVM start loop on bare-metal KVM (#18, #19).
+- The 24 h fuzz run (#60).
+- The benchmark at 1, 10 and 100 concurrent tasks (#76), and the attack suite (#77).
+- The Quickstart on a clean Ubuntu VM and a clean macOS account (#78).
+- A sandbox run with the agent as a non-root uid (#11).

@@ -105,8 +105,8 @@ func newJti() string {
 	return hex.EncodeToString(b)
 }
 
-// CreateTask registers a task and mints its token. A task id is never reused, even after revoke, so an old token can
-// never come back to life under a new grant.
+// CreateTask registers a task and mints its token. While the daemon runs, a task id is never reused, even after
+// revoke, so an old token can never come back to life under a new grant. Discard frees the id of a failed create.
 func (a *Authority) CreateTask(id string, scopes []string, ttl time.Duration) (string, Task, error) {
 	if !ValidTaskID(id) {
 		return "", Task{}, ErrTaskID

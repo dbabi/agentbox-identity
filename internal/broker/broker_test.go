@@ -462,6 +462,98 @@ func TestApprovalReadsBodyFirst(t *testing.T) {
 	}
 }
 
+// gatedBody yields its first n bytes, then waits for gate to close before it yields the rest.
+type gatedBody struct {
+	r    io.Reader
+	n    int
+	gate chan struct{}
+}
+
+func (g *gatedBody) Read(p []byte) (int, error) {
+	if g.n <= 0 {
+		<-g.gate
+	} else if len(p) > g.n {
+		p = p[:g.n]
+	}
+	n, err := g.r.Read(p)
+	g.n -= n
+	return n, err
+}
+
+// onHeader calls f when the broker sends the agent its status.
+type onHeader struct {
+	http.ResponseWriter
+	f func()
+}
+
+func (o *onHeader) WriteHeader(code int) { o.f(); o.ResponseWriter.WriteHeader(code) }
+
+// A body over MaxBody reaches the service cut at MaxBody bytes, so the service may act on part of it. A service that
+// answers first, as the stand-in does after 4 KiB, gets its answer to the agent. Once the broker reads past the cap,
+// the service's read fails, and the agent gets 502. Before, the docs said such a request always ends in 502.
+func TestBodyOverCap(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		readAll bool // the service reads the whole body
+		want    int
+	}{{"service answers first", false, http.StatusCreated}, {"service reads past the cap", true, http.StatusBadGateway}} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			got := make(chan int64, 1) // how much of the body the service read
+			svc := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n, err := io.Copy(io.Discard, io.LimitReader(r.Body, 4096))
+				if c.readAll {
+					var m int64
+					m, err = io.Copy(io.Discard, r.Body)
+					n += m
+				}
+				got <- n
+				if err == nil {
+					w.WriteHeader(http.StatusCreated)
+				}
+			}))
+			t.Cleanup(svc.Close)
+			pol, err := policy.Load(strings.NewReader(`{"services":{"notes":"` + svc.URL + `"},"rules":[
+				{"service":"notes","method":"POST","path":"/notes","scope":"notes:write"}]}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.b.Policy = pol
+			const task = "task_000000000000000000000000T1"
+			tok := f.task(t, task, time.Minute, "notes:write")
+			body := strings.NewReader(strings.Repeat("x", 2*MaxBody))
+			req := httptest.NewRequest("POST", "/svc/notes/notes", body)
+			rec := httptest.NewRecorder()
+			var w http.ResponseWriter = rec
+			if !c.readAll {
+				// The broker reads on only once the agent has the service's answer. Without the gate, the kernel's
+				// socket buffers could take more than MaxBody before the service answers, and the agent get 502.
+				gate := make(chan struct{})
+				req = httptest.NewRequest("POST", "/svc/notes/notes", &gatedBody{r: body, n: 64 << 10, gate: gate})
+				req.ContentLength = 2 * MaxBody
+				w = &onHeader{rec, sync.OnceFunc(func() { close(gate) })}
+			}
+			req.Header.Set("Authorization", "Bearer "+tok)
+			f.b.Handler(task).ServeHTTP(w, req)
+			if rec.Code != c.want {
+				t.Errorf("the agent got %d, want %d", rec.Code, c.want)
+			}
+			select {
+			case n := <-got:
+				if n > MaxBody {
+					t.Errorf("the service read %d bytes, over MaxBody", n)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("the service never got the request")
+			}
+			recs := records(t, f.logPath)
+			if len(recs) != 2 || recs[0].Decision != "allow" || recs[1].Type != "access_done" || recs[1].Status != c.want {
+				t.Errorf("records %+v", recs)
+			}
+		})
+	}
+}
+
 // The human approves, and each record of the request shows, the target the service gets: the escaped path and the
 // query. A decoded path would show an escaped '?' as the start of a query, and leave the real query out.
 func TestApprovalShowsForwardedTarget(t *testing.T) {

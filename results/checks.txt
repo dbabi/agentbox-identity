@@ -1,47 +1,27 @@
-# 2026-12-01T04:45:00Z
+# 2026-12-01T10:24:18Z on branch issue-58-design-docs, from main at db184b6; load: 53.65 49.69 37.89
 $ gofmt -l .
 $ go vet ./...
 ok
 $ go test -race -count=1 ./...
-ok  	github.com/dbabi/agentbox-identity/cmd/agentbox-identity	11.089s
-ok  	github.com/dbabi/agentbox-identity/docs	2.787s
-ok  	github.com/dbabi/agentbox-identity/internal/approval	3.004s
-ok  	github.com/dbabi/agentbox-identity/internal/audit	2.259s
-ok  	github.com/dbabi/agentbox-identity/internal/authority	2.122s
-ok  	github.com/dbabi/agentbox-identity/internal/broker	1.652s
-ok  	github.com/dbabi/agentbox-identity/internal/ids	3.306s
-ok  	github.com/dbabi/agentbox-identity/internal/jwt	1.228s
-ok  	github.com/dbabi/agentbox-identity/internal/policy	1.619s
-ok  	github.com/dbabi/agentbox-identity/internal/server	10.511s
-ok  	github.com/dbabi/agentbox-identity/internal/upstream	2.430s
-ok  	github.com/dbabi/agentbox-identity/sandbox	6.135s
+ok  	github.com/dbabi/agentbox-identity/cmd/agentbox-identity	9.489s
+ok  	github.com/dbabi/agentbox-identity/docs	3.746s
+ok  	github.com/dbabi/agentbox-identity/internal/approval	3.690s
+ok  	github.com/dbabi/agentbox-identity/internal/audit	2.275s
+ok  	github.com/dbabi/agentbox-identity/internal/authority	3.187s
+ok  	github.com/dbabi/agentbox-identity/internal/broker	3.389s
+ok  	github.com/dbabi/agentbox-identity/internal/ids	2.272s
+ok  	github.com/dbabi/agentbox-identity/internal/jwt	3.387s
+ok  	github.com/dbabi/agentbox-identity/internal/policy	3.923s
+ok  	github.com/dbabi/agentbox-identity/internal/server	10.782s
+ok  	github.com/dbabi/agentbox-identity/internal/upstream	4.245s
+ok  	github.com/dbabi/agentbox-identity/sandbox	7.417s
 $ shellcheck scripts/*.sh hack/*.sh sandbox/*.sh
+ok
+$ hack/docs-lint.sh
 ok
 $ python3 -I art/build.py
 ok: snib-badge 512, banner 1280x320, social-preview 1280x640: every pixel checked; review.png, snib-badge.svg: not checked
 $ go test -run XXX -fuzz FuzzVerify -fuzztime 60s ./internal/jwt/
-fuzz: elapsed: 1s, gathering baseline coverage: 0/277 completed
-fuzz: elapsed: 1s, gathering baseline coverage: 277/277 completed, now fuzzing with 18 workers
-fuzz: elapsed: 4s, execs: 747822 (249158/sec), new interesting: 2 (total: 279)
-fuzz: elapsed: 7s, execs: 1617961 (290149/sec), new interesting: 2 (total: 279)
-fuzz: elapsed: 10s, execs: 2254582 (212181/sec), new interesting: 2 (total: 279)
-fuzz: elapsed: 13s, execs: 3190341 (311960/sec), new interesting: 2 (total: 279)
-fuzz: elapsed: 16s, execs: 4107447 (305722/sec), new interesting: 3 (total: 280)
-fuzz: elapsed: 19s, execs: 4998787 (297055/sec), new interesting: 3 (total: 280)
-fuzz: elapsed: 22s, execs: 5924205 (308538/sec), new interesting: 3 (total: 280)
-fuzz: elapsed: 25s, execs: 6980089 (351888/sec), new interesting: 3 (total: 280)
-fuzz: elapsed: 28s, execs: 7908719 (309501/sec), new interesting: 3 (total: 280)
-fuzz: elapsed: 31s, execs: 8516131 (202527/sec), new interesting: 3 (total: 280)
-fuzz: elapsed: 34s, execs: 9316547 (266764/sec), new interesting: 3 (total: 280)
-fuzz: elapsed: 37s, execs: 10122223 (268606/sec), new interesting: 5 (total: 282)
-fuzz: elapsed: 40s, execs: 10885580 (254296/sec), new interesting: 6 (total: 283)
-fuzz: elapsed: 43s, execs: 11709020 (274628/sec), new interesting: 7 (total: 284)
-fuzz: elapsed: 46s, execs: 12643562 (311446/sec), new interesting: 7 (total: 284)
-fuzz: elapsed: 49s, execs: 13603919 (320171/sec), new interesting: 7 (total: 284)
-fuzz: elapsed: 52s, execs: 14579959 (325361/sec), new interesting: 7 (total: 284)
-fuzz: elapsed: 55s, execs: 15523843 (314639/sec), new interesting: 7 (total: 284)
-fuzz: elapsed: 58s, execs: 16520137 (332024/sec), new interesting: 7 (total: 284)
-fuzz: elapsed: 1m1s, execs: 17377926 (286016/sec), new interesting: 7 (total: 284)
-fuzz: elapsed: 1m1s, execs: 17377926 (0/sec), new interesting: 7 (total: 284)
+fuzz: elapsed: 1m0s, execs: 14226627 (0/sec), new interesting: 10 (total: 300)
 PASS
-ok  	github.com/dbabi/agentbox-identity/internal/jwt	60.993s
+ok  	github.com/dbabi/agentbox-identity/internal/jwt	60.720s

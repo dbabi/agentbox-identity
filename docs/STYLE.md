@@ -1,6 +1,6 @@
 # Docs standard
 
-Copied from agentbox's docs/STYLE.md (same owner), so both repos read alike. Here it covers `README.md`, `art/README.md` and `docs/wiki/*.md`; `DECISIONS.md` and `STATUS.md` are the design record, and the privacy rule applies to them too.
+Copied from agentbox's docs/STYLE.md (same owner), so both repos read alike. Here it covers `README.md`, `art/README.md` and `docs/wiki/*.md`; `DECISIONS.md`, `STATUS.md` and `docs/design/` are the design record: they may hold internal detail, and the privacy rule applies to them too.
 
 
 
@@ -27,9 +27,10 @@ They do not know our plan, our design records, our test names or our history, an
    Keep the details needed to install, run, recover or judge security: commands, expected output and what was tested where.
    Architecture may name the main components. Explain any term a newcomer would not know.
    Move background mechanics, unit names, config keys and command lists to the wiki.
-4. **Evidence lives in one place.**
-   Test results, build comparisons, suite and gate IDs, pass counts and commit hashes go in `docs/wiki/Testing-and-Gates.md`.
-   Other pages link there instead.
+4. **Evidence is raw in `results/` and summed up in one place.**
+   The raw output of each run lives in `results/`, and `docs/wiki/Testing-and-Gates.md` sums it up.
+   A page that states a measured number links the results file that holds it, the README included.
+   Suite and gate IDs, pass counts and commit hashes go only in `Testing-and-Gates.md`.
 5. **Plain words.**
    One idea per sentence, active voice, about 20 words or fewer. No hype, superlatives or emoji.
    If a sentence explains how to read our own table ("rows are phases, not weeks"), fix the table instead.
@@ -44,7 +45,7 @@ They do not know our plan, our design records, our test names or our history, an
 
 ## README shape
 
-Keep this order: banner and badges (optional), a one-line pitch, the early-alpha warning, What is agentbox-identity, Status (Works today, Not yet), Why, Quickstart, Features (Built; Designed, not built), Architecture (one small diagram of the main parts and trust boundaries), Security model (short table and a link), Roadmap, Contributing, License, Acknowledgements.
+Keep this order: banner and badges (optional), the early-alpha warning, a one-line pitch, What is agentbox-identity, Status (Works today, Not yet), Why, Quickstart, Features (Built; Designed, not built), Architecture (one small diagram of the main parts and trust boundaries), Security model (short table and a link), Roadmap, Contributing, License (with the attribution).
 
 The README must stand alone. Design records are optional reading, not a prerequisite.
 
@@ -59,8 +60,8 @@ Wiki pages link to each other by file name, for example `[Roadmap](Roadmap.md)`.
 
 ## How it is checked
 
-`hack/docs-lint.sh` runs in CI. It fails on known planning jargon, evidence outside `Testing-and-Gates.md`, private paths and keys, and relative links that do not resolve.
-It is a regression guard, not a judge of prose. People () check claims, relevance and wording.
+`hack/docs-lint.sh` runs in CI. It fails on known planning jargon, commit hashes, suite IDs and pass counts outside `Testing-and-Gates.md`, private paths and keys, and relative links that do not resolve.
+It is a regression guard, not a judge of prose. People check claims, relevance and wording.
 
 ## Review checklist
 
@@ -72,6 +73,7 @@ Check every item before a docs change merges:
 - [ ] Works today and Not yet have five bullets or fewer, and describe what a reader can or cannot do.
 - [ ] No design revisions, staffing, schedules, proposal or finding IDs, or plan section numbers.
 - [ ] No commit hashes, suite IDs or pass counts outside `Testing-and-Gates.md`.
+- [ ] Every measured number links the results file that holds it.
 - [ ] Every roadmap item has one status: done, in progress, next or planned.
 - [ ] No sentence explains how to read our own table or plan.
 - [ ] Each command states its prerequisites and machine, and runs as written. Destructive ones carry a warning.

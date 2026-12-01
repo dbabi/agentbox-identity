@@ -1,0 +1,97 @@
+# Full review of the code, 2026-11-30: output of the review workflow (8 dimensions, up to 3 rounds).
+# Each finding went to 3 verifiers: one reproduced it, one tried to refute it, one judged its impact.
+# A finding was confirmed when at least 2 of the 3 said it was real. Severity is the median of the confirming votes.
+
+round 1: 35 raw findings
+round 1: 26 fresh after dedup
+round 1: 25 confirmed, total 25
+round 2: 23 raw findings
+round 2: 17 fresh after dedup
+round 2: 17 confirmed, total 42
+round 3: 19 raw findings
+round 3: 14 fresh after dedup
+round 3: 14 confirmed, total 56
+stopped after 3 rounds (cap); later rounds might find more
+
+seen 57, confirmed 56, rejected 1
+severity of confirmed findings: high 0, medium 10, low 46
+confirming votes: 2 of 3: 26, 3 of 3: 30
+confirmed findings reproduced by at least one verifier: 56
+
+## Confirmed findings, by the issue that fixed them
+#23  medium votes 3/3 reproduced 3  internal/audit/audit.go:104  audit: one tokenless agent request writes a record longer than verify's 1 MiB line limit; after that, audit verify fails and the daemon cannot restart
+#23  medium votes 3/3 reproduced 3  internal/audit/audit.go:83  audit: a failed short write leaves a torn record that breaks the chain for good; the sandboxed agent can force one by filling /run through its writable socket dir
+#24  low    votes 2/3 reproduced 2  cmd/agentbox-identity/main.go:98  serve: the audit log defaults to DIR/audit.jsonl, and the documented box DIR is /run/agentbox-identity (tmpfs), so every reboot erases it and the new log verifies as intact
+#24  medium votes 3/3 reproduced 2  internal/audit/audit.go:83  audit: one task's request flood grows the log without bound and weaponizes fail-closed into a daemon-wide outage
+#25  low    votes 2/3 reproduced 2  internal/broker/broker.go:136  broker: no access_done record when a forwarded response breaks, including revoke mid-response
+#25  low    votes 2/3 reproduced 2  internal/server/server.go:130  server: control actions ignore audit write errors: create returns a pass with no record, and revoke answers 404 after it has revoked
+#26  medium votes 3/3 reproduced 3  internal/broker/broker.go:65  broker: a foreign task's expired pass or access token is logged under the socket's task, not the token's task
+#26  medium votes 3/3 reproduced 3  internal/broker/broker.go:82  broker: approval prompt and audit log show the decoded path and drop the query, not the request target that is forwarded
+#27  low    votes 2/3 reproduced 2  README.md:98  policy docs: the broker also refuses every non-canonical percent-escape (%40, %3A, %2B, %2C, lowercase hex), not only .., // and escaped slashes
+#27  low    votes 2/3 reproduced 2  internal/broker/broker.go:159  broker: accepts a pass only as exact 'Bearer ' + one space, so RFC-valid 'bearer <pass>' or 'Bearer  <pass>' is refused
+#27  low    votes 3/3 reproduced 3  internal/policy/policy.go:91  policy: CleanPath accepts ';' path parameters, so '..;' and ';x' segments reach servlet upstreams that resolve them to other paths
+#28  low    votes 2/3 reproduced 2  internal/broker/broker.go:140  server.Revoke: a request between Authenticate and Park when revoke runs stays parked for the revoked task, and approving it returns 200
+#28  low    votes 3/3 reproduced 3  internal/server/server.go:124  server: revoke racing task creation leaves the revoked task's socket open until expiry, and create returns 201 with a pass for an already-revoked task
+#28  medium votes 2/3 reproduced 2  internal/server/server.go:166  revoke: requests already past their checks still reach the service after revoke returns, and their allow records come after task_revoke
+#29  low    votes 2/3 reproduced 2  internal/approval/approval.go:50  broker/approval: one task parks unlimited approvals, floods operator queue and daemon memory
+#29  low    votes 2/3 reproduced 2  internal/broker/broker.go:99  approval: a parked request with a body outlives its agent and its expired socket, stays approvable, and any cancellation is logged as approval_timeout
+#29  low    votes 3/3 reproduced 3  internal/approval/approval.go:53  approval: approval ids restart at a1 on every daemon start, so an approve for a request seen before a restart approves another task's request that no one saw
+#29  low    votes 3/3 reproduced 3  internal/approval/approval.go:66  approval: owner's approve can return 200 and log allow for a request the broker refuses as approval_timeout
+#30  low    votes 2/3 reproduced 2  internal/server/server.go:205  authority/server: the task registry never shrinks, and Sweep copies and sorts all of it under the authority lock every second, stalling every broker request
+#30  low    votes 3/3 reproduced 3  cmd/agentbox-identity/main.go:126  serve: the discovery listener has no IdleTimeout or connection cap, so any local process can pin daemon fds until svc.sock stops accepting and revoke fails
+#30  medium votes 3/3 reproduced 3  internal/server/server.go:71  sockets: per-task broker server has no ReadTimeout/WriteTimeout and no connection cap; one task pins goroutines indefinitely
+#30  medium votes 3/3 reproduced 3  internal/server/server.go:71  sockets: task servers accept 1 MiB request headers (the net/http default) though a pass is at most 4 KiB, so each request a task holds open pins about 9.6 MB of daemon heap, with no token needed
+#31  low    votes 2/3 reproduced 2  cmd/agentbox-identity/main.go:113  serve: a relative -dir makes task create return a socket path that only works from the daemon's working directory
+#31  low    votes 2/3 reproduced 2  internal/server/server.go:41  server.New: takes over any existing -dir and chmods it to 0700 without checking owner or sticky bit, so as root `-dir /tmp` or `-dir /run` breaks the host, and a dir another user created is accepted
+#31  low    votes 3/3 reproduced 3  internal/server/server.go:176  server.openTask: a stale t/<id> dir left by a killed daemon fails the create with 500, and the failed create burns the task id
+#31  low    votes 3/3 reproduced 3  internal/server/server.go:180  server: task socket path length is only checked per task, after mkdir, so a long -dir gives a daemon that can't create any task and leaks a t/<task> dir per attempt
+#31  low    votes 3/3 reproduced 3  internal/server/server.go:199  server.closeTask: revoke, sweep and shutdown run an unbounded os.RemoveAll over the agent-writable socket dir before logging or replying; an agent that keeps creating files there stalls its own revoke call, its task_revoke record and the sweep loop
+#31  medium votes 3/3 reproduced 3  internal/server/server.go:58  serve: a second serve on the same -dir unlinks the running daemon's svc.sock and appends to its audit log, so revoke stops working while passes stay valid
+#32  low    votes 2/3 reproduced 2  cmd/agentbox-identity/main.go:108  serve: issuer is the -listen flag text, so -listen 127.0.0.1:0 publishes issuer and jwks_uri with port 0
+#32  low    votes 2/3 reproduced 2  internal/authority/authority.go:177  authority: in the pass's leeway second, MintAccess mints access tokens with exp == iat == nbf, and the broker logs allow and forwards them
+#32  low    votes 2/3 reproduced 2  internal/jwt/jwt.go:190  jwt: strictUnmarshal accepts trailing '}' or ']' and case-folded or repeated member names, so Verify does not enforce the 'one header shape, unknown fields rejected' it documents
+#32  low    votes 3/3 reproduced 3  internal/authority/authority.go:115  authority: CreateTask mints passes longer than jwt.MaxLen, which its own Authenticate rejects as malformed
+#32  low    votes 3/3 reproduced 3  internal/jwt/jwt.go:22  jwt: Verify accepts CR/LF anywhere in the signature segment, so one pass has many accepted spellings, against the docs' one-spelling claim
+#33  low    votes 2/3 reproduced 2  internal/upstream/upstream.go:41  upstream: FetchKeys caches its first JWKS fetch forever, errors included; a daemon restart or an early request breaks the service until it is restarted
+#33  low    votes 2/3 reproduced 2  internal/upstream/upstream.go:97  upstream: ServeHTTP holds the service-wide mutex while it reads the request body and writes the reply, so one task freezes the notes service for every task
+#34  low    votes 2/3 reproduced 2  cmd/agentbox-identity/main.go:210  CLI: extra arguments are silently ignored, so `task revoke -dir D A B` revokes only A and exits 0
+#34  low    votes 2/3 reproduced 2  cmd/agentbox-identity/main.go:229  CLI: ids go into the control URL unescaped; a '%' crashes the CLI and `deny 'a1/approve?'` approves
+#34  low    votes 3/3 reproduced 3  cmd/agentbox-identity/main.go:266  CLI: `agent` and the control commands exit 0 when the reply is cut off or can't be written
+#35  low    votes 2/3 reproduced 2  internal/broker/broker_test.go:210  tests/docs: the TestDenials/<case> subtests cited as evidence fail when run by name
+#35  low    votes 2/3 reproduced 2  scripts/demo.sh:28  demo.sh: steps 4 and 7 (deny) check only the status code, and a timed-out approval is also 403, so they pass without a scope check or a working deny
+#35  low    votes 3/3 reproduced 2  scripts/demo.sh:3  demo.sh: the usage line promises a [results-file] argument that the script ignores
+#35  medium votes 3/3 reproduced 3  internal/jwt/jwt_test.go:131  ci: FuzzVerify makes a new signing key in every fuzz worker, so the fuzz step can never find a second spelling
+#36  low    votes 2/3 reproduced 2  DECISIONS.md:101  DECISIONS 12: sandbox containers have no agent-identity prefix, and the Quickstart temp dir uses agentbox-identity-
+#36  low    votes 2/3 reproduced 2  DECISIONS.md:111  DECISIONS 13: "Every negative check has a control that must fail it" is false. The sandbox revoke check has no control and passes on any non-200 reply
+#36  low    votes 2/3 reproduced 2  sandbox/run.sh:48  sandbox/run.sh: the no-network check never asserts "only loopback", so a container on a bridge network passes
+#36  low    votes 3/3 reproduced 2  sandbox/lima.yaml:24  sandbox: lima.yaml installs nothing, so sandbox/gate.sh fails on a VM built from it
+#36  low    votes 3/3 reproduced 3  sandbox/startup.sh:12  sandbox/startup.sh: the runtime case has no default branch, so an unknown name is timed with the previous runtime's flags and printed under the wrong name
+#37  low    votes 2/3 reproduced 2  README.md:62  README Quickstart: says "Go 1.26", but go.mod requires 1.26.11, so step 1 fails on older 1.26 patch releases when the toolchain cannot be downloaded
+#37  low    votes 2/3 reproduced 2  art/build.py:225  art: build.py says it checks every output pixel, but it checks 2 per cell and none in review.png or the SVG
+#37  low    votes 3/3 reproduced 3  DECISIONS.md:12  docs: DECISIONS.md cites latencies (0.8 ms revoke, 30 µs signature) that no results file backs
+#37  low    votes 3/3 reproduced 3  README.md:127  docs: say an edited or deleted audit line breaks the hash chain, but the last record can be edited freely and anyone who can write the file can rebuild the chain
+#37  low    votes 3/3 reproduced 3  README.md:62  README Quickstart: `go test -race ./...` fails on Linux when no C compiler is installed, and the docs don't list that prerequisite
+#37  low    votes 3/3 reproduced 3  README.md:81  README Quickstart: step 3 runs `task create` straight after `serve &`, so it often fails because svc.sock does not exist yet
+#37  low    votes 3/3 reproduced 3  docs/wiki/Testing-and-Gates.md:22  docs/tests: "revoke denies parked approvals" is claimed as tested, but no cited test or demo step runs Server.Revoke on a parked request
+#37  low    votes 3/3 reproduced 3  docs/wiki/Testing-and-Gates.md:33  docs: demo.sh is said to run 'every case', but it skips path tricks, fail-closed audit, token parsing, approval timeout, tamper detection and dropping open connections
+#37  low    votes 3/3 reproduced 3  docs/wiki/Testing-and-Gates.md:88  Testing-and-Gates: 'Single runs passed every time' cites three runsc-kvm gate passes, but results/sandbox.txt records one
+
+## Rejected
+docs: the token lifetimes "at most 30 seconds", "under 30 s" and "1 second to 1 hour" leave out the 1 s leeway (README.md:123): 1 of 3 votes
+
+## The fixes: one commit per issue, each checked by 2 more reviewers (correctness and tests failing on the old code; an attempt to break the fix), with up to 2 reworks
+#35  issue-35-tests-can-fail      verified   final verdicts: pass, pass
+#32  issue-32-token-spelling      verified   final verdicts: pass, pass
+#23  issue-23-audit-records       verified   final verdicts: pass, pass
+#24  issue-24-audit-flood         verified   final verdicts: pass, pass
+#25  issue-25-audit-gaps          verified   final verdicts: pass, pass
+#26  issue-26-broker-target       verified   final verdicts: pass, pass
+#27  issue-27-broker-parse        verified   final verdicts: pass, pass
+#28  issue-28-revoke-barrier      verified   final verdicts: pass, pass
+#29  issue-29-approvals           verified   final verdicts: pass, pass
+#30  issue-30-listener-limits     verified   final verdicts: pass, pass
+#31  issue-31-runtime-dir         verified   final verdicts: pass, pass
+#33  issue-33-stand-in            verified   final verdicts: pass, pass
+#34  issue-34-cli                 verified   final verdicts: pass, pass
+#36  issue-36-sandbox-scripts     verified   final verdicts: pass, pass
+#37  issue-37-docs-claims         verified   final verdicts: pass, pass

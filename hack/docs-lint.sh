@@ -1,15 +1,15 @@
 #!/bin/sh
 # docs-lint.sh: check reader-facing docs against docs/STYLE.md. Prints file:line: rule for each problem.
 # Usage: hack/docs-lint.sh [file.md ...]
-# With no files it checks the pages STYLE.md covers, plus the privacy rules on DECISIONS.md and STATUS.md.
-# Copied from agentbox's hack/docs-lint.sh (Apache-2.0, same owner); only the file lists differ.
+# With no files it checks the pages STYLE.md covers, plus the privacy rules on DECISIONS.md, STATUS.md and docs/design/.
+# Copied from agentbox's hack/docs-lint.sh (Apache-2.0, same owner); the file lists and the author-path pattern differ.
 # These are regression guards: they catch known jargon and broken links, not bad prose.
 set -u
 
 if [ $# -eq 0 ]; then
 	cd "$(dirname "$0")/.." || exit 2
 	set -- README.md docs/wiki/*.md art/README.md
-	design=$(ls DECISIONS.md STATUS.md)
+	design=$(ls DECISIONS.md STATUS.md docs/design/*.md)
 else
 	design=
 fi
@@ -24,7 +24,7 @@ proposal-letter	-	all	[Pp]roposals?[[:space:]]+[(]?[A-Z](-[A-Z])?([)]|[^[:alnum:
 planning-record	-	all	(^|[^[:alnum:]_])(LEDGER|PROPOSALS)([.]md)?([^[:alnum:]_]|$)
 finding-id	i	all	(^|[^[:alnum:]_])(finding|round)[-_][0-9]+([^[:alnum:]_]|$)
 plan-section	i	all	(plan|design)[[:space:]]+§[[:space:]]*[0-9]+([.][0-9]+)*
-author-path	-	private	/Users/[[:alnum:]_.-]+/
+author-path	-	private	/(Users|Volumes|home)/[[:alnum:]_.-]+/
 private-key	-	private	-----BEGIN ([A-Z]+ )?PRIVATE KEY-----
 commit-evidence	i	evidence	(^|[^[:alnum:]_])(commit|revision|at)[[:space:]:]+`[[:xdigit:]]{7,40}`
 suite-id	i	evidence	(^|[^[:alnum:]_])(w[0-9]+-[[:alnum:]_-]+|gate[-_][0-9]+)([^[:alnum:]_-]|$)

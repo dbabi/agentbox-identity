@@ -1,0 +1,9 @@
+# Quickstart timing: a fresh clone and an empty Go build and module cache (GOCACHE, GOMODCACHE in a new temp dir).
+# 2026-12-01T07:44:28Z, Apple M5 Pro, macOS 26.7.3, go1.26.11 darwin/arm64; host load: load averages: 23.90 21.70 27.23
+# The Go toolchain itself is already installed; installing it is not timed.
+$ git clone https://github.com/dbabi/agentbox-identity.git
+ok (1 s)
+commit db184b6 AGENTS.md: squash-merge pull requests on GitHub, as agentbox does (#57)
+$ scripts/demo.sh   # builds bin/agentbox-identity, starts the daemon and the stand-in service, runs every step
+exit 0 (23 s); 13 PASS lines; last line: ## ALL PASS
+first success, from git clone to ALL PASS: 24 s
