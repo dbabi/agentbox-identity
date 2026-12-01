@@ -371,6 +371,49 @@ func TestRevokeHoldsUpNoOtherTask(t *testing.T) {
 	}
 }
 
+// A revoke over the control socket, as task revoke sends it, denies the task's requests that wait for approval: each
+// one's record says approval_denied, and task_revoke counts them. The agent's reply can lose the race with the closing
+// socket, so only the records are checked. TestRevokeRacingPark calls Revoke while requests race to park; here both
+// requests are parked before the revoke starts.
+func TestRevokeDeniesParkedRequests(t *testing.T) {
+	e := newEnv(t)
+	e.s.Broker.ApprovalTimeout = time.Minute // far longer than the test, so no request times out
+	cr := e.create(t, "task_000000000000000000000000T1", "notes:admin")
+	done := make(chan struct{}, 2)
+	for i := range 2 {
+		go func() {
+			_, _ = call(t, UnixClient(cr.Socket), "DELETE", fmt.Sprintf("/svc/notes/notes/%d", i+1), cr.Token, nil)
+			done <- struct{}{}
+		}()
+	}
+	for deadline := time.Now().Add(5 * time.Second); len(e.s.Broker.Approvals.List()) != 2; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d requests parked, want 2", len(e.s.Broker.Approvals.List()))
+		}
+	}
+	if code, b := call(t, e.ctl, "POST", "/tasks/"+cr.Task+"/revoke", "", DecideReq{Actor: "owner"}); code != http.StatusOK {
+		t.Fatalf("revoke: %d %s", code, b)
+	}
+	<-done
+	<-done
+	var denied int
+	var revoke string
+	for _, r := range e.records(t) {
+		switch r.Type {
+		case "access":
+			if r.Reason != approval.ErrDenied.Error() {
+				t.Errorf("record %+v", r)
+			}
+			denied++
+		case "task_revoke":
+			revoke = r.Reason
+		}
+	}
+	if denied != 2 || revoke != "denied 2 pending" {
+		t.Fatalf("%d requests denied; task_revoke says %q", denied, revoke)
+	}
+}
+
 // A request passes its token check, the revoke denies the task's parked requests, and only then does the request
 // park. It is denied at once, and task_revoke counts it: when revoke returns, no request of the task waits for
 // approval.

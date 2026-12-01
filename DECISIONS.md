@@ -9,9 +9,9 @@ Each entry: what was decided and why. Newest last.
 | Account needed | None | None with Headscale; Tailscale's own control plane needs one |
 | Unit of identity | A signed token | A WireGuard node key |
 | What policy sees | Method, path, scope, per request | IP, port and tag, per connection |
-| Revoke | Next request fails (measured p50 0.8 ms) | Remove the node; open WireGuard sessions may linger until the control plane pushes the change |
+| Revoke | Next request fails (p50 502 µs, [Testing-and-Gates](docs/wiki/Testing-and-Gates.md#latency)) | Remove the node; open WireGuard sessions may linger until the control plane pushes the change |
 | Human approval of one request | Natural: the broker parks it | Hard: the network layer has no request to park |
-| Cost per task | One signature, about 30 µs | A node registration, a key pair and a userspace WireGuard stack |
+| Cost per task | One signature (16 µs, [Testing-and-Gates](docs/wiki/Testing-and-Gates.md#latency)) | A node registration, a key pair and a userspace WireGuard stack |
 | Fits agentbox | Yes: agentbox containers are Network=none and already reach brokers on Unix sockets | Needs a network inside the sandbox, which agentbox removes on purpose |
 | Strong when | The service speaks HTTP and you want per-request policy | The service speaks raw TCP (databases, SSH) |
 
@@ -97,15 +97,22 @@ keeps the ids of the last 1,024 requests that stopped waiting. An older id gets 
 
 ## 8. Audit: hash-chained JSONL, fail closed
 
-Each line holds the SHA-256 of the previous line, so an edit, deletion, reordering or insertion breaks the chain
-(`agentbox-identity audit verify`). The chain idea is agentbox's (`internal/audit/chain.go`), much reduced. The allow record is
-written before the request is forwarded; if it can't be written, the request fails with 503. An `access_done` record
-with the status follows once the response ends. When the response breaks off, as when the service cuts it short or a
-revoke closes the connection, that record says `response_cut`. A request's records name the task whose socket it came
-in on (`socket`). They also name the token's task (`task`) when its signature is valid. That holds even for an expired
-pass or an access token. A token without a valid signature names no task, so a forged one can't put a task's name in
-the log. Limit: dropping the tail of the file can't be detected from the file alone; agentbox seals segments for that,
-which is out of scope here.
+Each line holds the SHA-256 of the previous line, so an edit, deletion, reordering or insertion breaks the chain at
+or just after the change (`agentbox-identity audit verify`). The chain idea is agentbox's (`internal/audit/chain.go`),
+much reduced. The allow record is written before the request is forwarded; if it can't be written, the request
+fails with 503. An `access_done` record with the status follows once the response ends. When the response breaks
+off, as when the service cuts it short or a revoke closes the connection, that record says `response_cut`. A
+request's records name the task whose socket it came in on (`socket`). They also name the token's task (`task`)
+when its signature is valid. That holds even for an expired pass or an access token. A token without a valid
+signature names no task, so a forged one can't put a task's name in the log. Limit: dropping the tail of the file
+can't be detected from the file alone; agentbox seals segments for that, which is out of scope here. Other changes
+can't be detected from the file either: an edit of the last line, lines added at the end with the next seq and prev,
+and an edit, deletion or insertion of any line with seq and prev written again for every line after it. The chain has
+no key, and no line holds the hash of the last one. So anyone who can write the file, such as the daemon's user or
+root, can make these changes. The running daemon keeps the last hash in memory and appends to the file it opened, so
+its next record breaks the chain after such a change to that file. A restart before that record takes the changed file
+as it is. An edited copy moved over the file, as `sed -i` does, is a new file: the daemon goes on appending to the old
+one, and the copy verifies.
 
 Control actions follow the same rule. When its record can't be written, `task create` fails and drops the new task.
 `approve` and `deny` fail too, and the request stays parked. The decision is logged before the waiting request hears of
@@ -133,9 +140,10 @@ so the restart resumes the chain.
 When a record would take the file past 64 MiB, the file moves to a numbered segment: `audit.jsonl.1`, then
 `audit.jsonl.2`, oldest first. The new file starts with a `rotate` record, which carries the chain over: it holds the
 next seq and the hash of the last line before it. `audit verify` and the daemon's start check the segments and the file
-as one chain, so a missing or edited segment breaks it. Old segments can be moved off the box. The chain then starts at
-the rotate record of the oldest segment left, and `audit verify` says where it starts. Removing the oldest segments
-can't be detected from the files alone, like removing the last lines.
+as one chain, so a missing or edited segment breaks it, unless every later line is rewritten too, as the limit above
+says. Old segments can be moved off the box. The chain then starts at the rotate record of the oldest segment left,
+and `audit verify` says where it starts. Removing the oldest segments can't be detected from the files alone, like
+removing the last lines.
 
 The log's default path is `/var/lib/agentbox-identity/audit.jsonl`, outside the runtime dir. On a box the runtime dir is
 under `/run`, which every boot clears. A log there would be lost at each reboot, and the new one would verify as intact.

@@ -13,7 +13,9 @@ An Apple M5 Pro Mac, macOS 26, Go 1.26.11. The machine was shared with other vir
 control API and the stand-in service. The CLI's tests run it as a process of its own against a real control socket,
 and check its exit code and output. The tests in `sandbox` need no VM. They run the in-container check, the version
 banner and the scripts' choice of runtime, with stand-ins for the tools. They read `lima.yaml` and the scripts for
-the rest. Output: [results/checks.txt](../../results/checks.txt).
+the rest. The tests in `docs` read the docs, and check what they say against `go.mod`, `scripts/demo.sh` and
+`results/`. They also run the Quickstart's wait for the daemon, and check that the docs name each kind of change the
+audit chain doesn't catch. Output: [results/checks.txt](../../results/checks.txt).
 
 | Case | Tests |
 |---|---|
@@ -24,7 +26,7 @@ the rest. Output: [results/checks.txt](../../results/checks.txt).
 | Expired pass | `TestDenials/expired`, `TestExpiryAndRevoke`, `TestLastSecondDenied` |
 | Out of scope | `TestDenials/out_of_scope`, `TestMintAccess` |
 | Pass on another task's socket | `TestDenials/wrong_socket`, `TestEndToEnd` |
-| Revoke, including open connections and parked approvals | `TestRevoke`, `TestEndToEnd`, `TestApproval`, `TestApprovedButRevokedMeanwhile` |
+| Revoke, including open connections and parked approvals | `TestRevoke`, `TestEndToEnd`, `TestRevokeRacingPark`, `TestRevokeDeniesParkedRequests`, `TestApproval`, `TestApprovedButRevokedMeanwhile` |
 | Revoke with 100 requests in flight lets those already forwarded finish, and refuses the rest | `TestRevokeWithRequestsInFlight`, `TestRevokeWaitsForRequestPastItsCheck`, `TestDrainAfterRevoke` |
 | Every allow and `access_done` record of a revoked task comes before `task_revoke` | `TestRevokeWithRequestsInFlight` |
 | A request still running after the wait, or an agent that stops reading, is cut off | `TestRevokeCutsStuckRequest`, `TestRevokeAgentNotReading` |
@@ -40,7 +42,10 @@ the rest. Output: [results/checks.txt](../../results/checks.txt).
 | A request that needs approval is read before it waits: the service still gets its body, and one over 1 MiB gets 400 `bad_body` | `TestApprovalReadsBodyFirst` |
 | Path tricks refused: dot segments, `;` parameters such as `..;`, escaped slashes, escapes Go would not write | `TestDenials/traversal`, `TestDenials/encoded_slash`, `TestDenials/parameter_traversal`, `TestDenials/path_parameter`, `TestCleanPath` |
 | The `Authorization` scheme in any case, with one or more spaces after it | `TestBearerScheme` |
-| Audit names the task; chain detects edits | `TestDenials`, `TestTamperDetected`, `TestChainResumesAcrossOpens` |
+| Audit names the task, and the chain goes on across a restart | `TestDenials`, `TestChainResumesAcrossOpens` |
+| An edited, deleted, moved or inserted line breaks the chain, and so do a cut line and an unknown field | `TestTamperDetected` |
+| Read on its own, the log does not show an edit of the last line, lines added at the end, a dropped tail, or an edited, deleted or inserted line with every line after it rewritten to match | `TestTamperDetected` |
+| The running daemon's next record breaks the chain after such a change to the file it has open, but not after a restart, or in an edited copy moved over the file | `TestEditWhileOpen` |
 | A refused token with a valid signature, such as another task's expired pass, is logged under its own task | `TestRefusedTokenNamesItsTask`, `TestDenials` |
 | Records and approval requests show the target the service gets: the escaped path and the query, with `&` as itself | `TestApprovalShowsForwardedTarget`, `TestApprovalOverControl` |
 | A request refused before `/svc/<service>` is stripped records the whole target as sent | `TestRefusedRecordsTargetAsSent` |
@@ -73,17 +78,33 @@ the rest. Output: [results/checks.txt](../../results/checks.txt).
 | Each negative check of the sandbox run has a control that must fail it with that check's exit code | `TestEveryCheckHasAControl` |
 | `sandbox/run.sh` and `sandbox/startup.sh` refuse a runtime they don't know | `TestUnknownRuntimeRefused` |
 | Containers and temp dirs have the `agent-identity` prefix | `TestAgentIdentityPrefix` |
+| The Quickstart asks for the Go version in `go.mod` and, for `-race` on Linux, a C compiler; it waits for the control socket before `task create` | `TestQuickstartPrerequisites`, `TestQuickstartWaitsForDaemon` |
+| Each time in µs or ms that the docs give matches a value in a results file. The test doesn't check that it is the right one | `TestTimesInResults` |
+| This page gives the number of steps that `scripts/demo.sh` runs | `TestDemoSteps` |
+| This page counts the gate runs under gVisor KVM that `results/sandbox.txt` holds, and each of them passed | `TestKVMGateRuns` |
+| Where the README, DECISIONS, STATUS and this page say what the audit chain doesn't catch, they name changes at the end of the log, and edits, deletions and insertions with every line after them rewritten | `TestAuditLimits` |
 
 `FuzzVerify` replaces one span of a token it signed with up to 16 bytes the fuzzer picks. It fails if `Verify` accepts
 the result. No change outside the signature segment passes the signature check, so the payload parsing and the claim
-checks are not fuzzed. The 60 s run in [results/checks.txt](../../results/checks.txt) tried about 11.7 million
+checks are not fuzzed. The 60 s run in [results/checks.txt](../../results/checks.txt) tried about 17.4 million
 inputs. `Verify` refused every one that differs from the token it signed.
 
 ## Demo
 
-`scripts/demo.sh` runs every case against the real binary: the daemon, the stand-in service and the sample agent.
-Its last run printed `ALL PASS`, and its audit log verified with every record naming its task. Output:
-[results/demo.txt](../../results/demo.txt).
+`scripts/demo.sh` runs nine steps against the real binary: the daemon, the stand-in service and the sample agent.
+Its steps cover these cases, and no others:
+
+- The agent reaches the service with its pass. The broker refuses a request with no pass, and the service refuses the
+  pass itself.
+- An expired pass, a pass out of scope and a pass on another task's socket are refused.
+- A human approves one request and denies the next.
+- Revoke, in part: the task's socket is gone, and its pass fails on another socket. No connection is open at the
+  revoke, and no request is parked.
+- Every record in the audit log names a task, an expired pass's record names its own task, and the chain verifies.
+
+So path tricks, fail closed, token parsing, approval timeouts and tamper detection, among others, have only the tests
+above. The demo's last run printed `ALL PASS`, and its audit log verified with every record naming its task. That run
+predates the check of the expired pass's record. Output: [results/demo.txt](../../results/demo.txt).
 
 ## Latency
 
@@ -99,8 +120,8 @@ second. Output: [results/latency.txt](../../results/latency.txt).
 | Sign one token | 16 µs | |
 | Verify one token | 40 µs | |
 
-The broker adds about 140 µs at p50: one verify, one sign, two audit writes and a second hop. An earlier run under
-heavier load measured 340 µs. The revoke time is the revoke call plus the next request; revoke itself is synchronous.
+The broker adds about 140 µs at p50: one verify, one sign, two audit writes and a second hop. The revoke time is the
+revoke call plus the next request; revoke itself is synchronous.
 
 ## Sandbox
 
@@ -142,9 +163,11 @@ warm-up. Output: [results/startup.txt](../../results/startup.txt).
 
 On this Mac, repeated gVisor KVM-platform container starts kill the whole Lima VM. Virtualization.framework moves it
 to an error state ("The virtual machine is no longer live"). It happened twice: once in the start loop above, and
-again on a fresh boot after about 10 starts. Single runs passed every time. Output:
-[results/kvm-nested-crash.txt](../../results/kvm-nested-crash.txt). The next step is the same loop on an x86 machine
-with real KVM, to tell a macOS nested-virtualization bug from a gVisor one.
+again on a fresh boot after about 10 starts. Output: [results/kvm-nested-crash.txt](../../results/kvm-nested-crash.txt).
+One gate run under gVisor KVM, a single start, has its output kept, and it passed
+([results/sandbox.txt](../../results/sandbox.txt)). The crash notes count three such passes, but only that one has
+its output. The next step is the same loop on an x86 machine with real KVM, to tell a macOS nested-virtualization bug
+from a gVisor one.
 
 ## Not yet run
 

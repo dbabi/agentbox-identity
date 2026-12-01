@@ -1,6 +1,10 @@
 // Package audit writes the access log: one JSON record per line, each holding the SHA-256 of the line before it, so a
-// deleted or edited line breaks the chain. The chain idea comes from agentbox's internal/audit/chain.go (Apache-2.0,
-// same owner); this is a much smaller copy: one file, moved to a numbered segment when it is full, and no seals.
+// deleted or edited line breaks the chain. The chain has no key, and no line holds the hash of the last one: whoever
+// can write the file can edit its last line, add lines at the end, or rewrite every line after a change, and the file
+// still verifies. A Log keeps the last hash in memory, so its next record breaks the chain after such a change to the
+// file it has open. A Log opened after the change, or a copy moved over the file, doesn't show it. The chain idea comes
+// from agentbox's internal/audit/chain.go (Apache-2.0, same owner); this is a much smaller copy: one file, moved to a
+// numbered segment when it is full, and no seals.
 package audit
 
 import (

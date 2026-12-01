@@ -5,15 +5,16 @@ layout, docs standard and mascot (DECISIONS.md, 12). The repo is public at https
 
 ## Works
 
-Every item below has a test, and the demo runs them all against the real binary ([results/demo.txt](results/demo.txt),
-13 of 13 checks pass).
+Every item below has a test. The demo runs each item in the table against the real binary
+([results/demo.txt](results/demo.txt), 13 of 13 checks pass), but its revoke step covers less: it shows that the next
+request fails and the socket is gone, not open connections or parked approvals.
 
 | Done-when item | Test | Demo step |
 |---|---|---|
 | A sample agent reaches a private service only with its task identity | `TestAllowWithTaskIdentity`, `TestTaskTokenUselessAtService`, `TestEndToEnd` | 2, 3 |
 | A token past its lifetime fails | `TestDenials/expired`, `TestExpiryAndRevoke` | 5 |
 | A token out of scope fails | `TestDenials/out_of_scope`, `TestMintAccess`, upstream `TestScopeAndAudience` | 4 |
-| Revoke works, including open connections and parked approvals | `TestRevoke`, `TestEndToEnd`, `TestApproval` | 8 |
+| Revoke works, including open connections and parked approvals | `TestRevoke`, `TestEndToEnd`, `TestApproval`, `TestRevokeRacingPark`, `TestRevokeDeniesParkedRequests` | 8 |
 | The audit log names the task | `TestAllowWithTaskIdentity`, `TestDenials`, `TestRefusedTokenNamesItsTask`, `TestApprovalOverControl` | 9 |
 | A human approves or denies a request | `TestApproval`, `TestApprovalOverControl`, `TestApprovedButRevokedMeanwhile` | 7 |
 
@@ -26,6 +27,10 @@ dir, which must be its user's own, under dirs no other user can change (`TestSec
 `TestDirAboveRefused`), a stand-in service that takes a restarted daemon's tokens (`TestKeysAfterIssuerRestart`)
 and that no stalled task holds up (`TestStalledTaskHoldsUpNoOther`), and a CLI that refuses a malformed id or an
 unused argument, and fails when a reply breaks off (`TestBadIDRefused`, `TestExtraArgsRefused`, `TestCutReplyFails`).
+Read on its own, the audit log does not show an edit of its last line, lines added at the end, or an edited, deleted
+or inserted line with every line after it rewritten to match (`TestTamperDetected`). The running daemon's next record
+breaks the chain after such a change to the file it has open, but not after a restart, or in an edited copy moved over
+the file (`TestEditWhileOpen`).
 
 Checks at the last commit: gofmt, `go vet`, `go test -race`, shellcheck, 60 s fuzz ([results/checks.txt](results/checks.txt)).
 Latency: [results/latency.txt](results/latency.txt). Summary: [docs/wiki/Testing-and-Gates.md](docs/wiki/Testing-and-Gates.md).
@@ -39,9 +44,9 @@ and each negative check has a control (`TestCheck`, `TestEveryCheckHasAControl`)
 the VM's tools. These changes have not run in the VM yet. Container start p50: crun 103 ms, runc 229 ms, gVisor
 systrap 125 ms ([results/startup.txt](results/startup.txt)).
 
-**Found:** nested KVM works in a Lima vz VM (`/dev/kvm` is there; single gVisor KVM runs pass), but about 10 gVisor
-KVM-platform starts in a row kill the whole VM (VZ error state). It happened twice, the second time on a fresh boot
-([results/kvm-nested-crash.txt](results/kvm-nested-crash.txt)). I stopped after two crashes.
+**Found:** nested KVM works in a Lima vz VM (`/dev/kvm` is there, and the one recorded gate run under gVisor KVM
+passed), but about 10 gVisor KVM-platform starts in a row kill the whole VM (VZ error state). It happened twice, the
+second time on a fresh boot ([results/kvm-nested-crash.txt](results/kvm-nested-crash.txt)). I stopped after two crashes.
 
 The VM `agent-identity-sandbox` is stopped, and its 12 GiB disk is kept for option B. Delete it with
 `limactl delete agent-identity-sandbox` when it is no longer needed.

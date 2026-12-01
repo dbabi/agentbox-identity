@@ -63,11 +63,98 @@ func TestTamperDetected(t *testing.T) {
 	if n, err := Verify(strings.NewReader(lines[0] + lines[1])); err != nil || n != 2 {
 		t.Errorf("prefix: n=%d err=%v", n, err)
 	}
+	// Verify has only the file, and the chain has no key. So an edit of the last line verifies, and so does a line added
+	// at the end with the next seq and prev. A deletion, an edit or an insertion of another line verifies once seq and
+	// prev are written again for every line after it.
+	if n, err := Verify(strings.NewReader(lines[0] + lines[1] + lines[2] + strings.Replace(lines[3], `"allow"`, `"deny"`, 1))); err != nil || n != 4 {
+		t.Errorf("last line edited: n=%d err=%v", n, err)
+	}
+	added := fmt.Sprintf(`{"seq":5,"prev":"%s","ts":"t","type":"task_revoke","task":"t1","actor":"owner"}`+"\n", hash([]byte(strings.TrimSuffix(lines[3], "\n"))))
+	if n, err := Verify(strings.NewReader(string(b) + added)); err != nil || n != 5 {
+		t.Errorf("line added at the end: n=%d err=%v", n, err)
+	}
+	rechain := func(in ...string) string {
+		out, prev := "", ZeroHash
+		for i, line := range in {
+			var r Record
+			if err := json.Unmarshal([]byte(line), &r); err != nil {
+				t.Fatal(err)
+			}
+			r.Seq, r.Prev = uint64(i+1), prev
+			b, _ := json.Marshal(r)
+			out, prev = out+string(b)+"\n", hash(b)
+		}
+		return out
+	}
+	if n, err := Verify(strings.NewReader(rechain(lines[0], lines[2], lines[3]))); err != nil || n != 3 {
+		t.Errorf("line 2 deleted, the rest rewritten: n=%d err=%v", n, err)
+	}
+	edited := strings.Replace(lines[1], `"allow"`, `"deny"`, 1)
+	if n, err := Verify(strings.NewReader(rechain(lines[0], edited, lines[2], lines[3]))); err != nil || n != 4 {
+		t.Errorf("line 2 edited, the rest rewritten: n=%d err=%v", n, err)
+	}
+	if n, err := Verify(strings.NewReader(rechain(lines[0], added, lines[1], lines[2], lines[3]))); err != nil || n != 5 {
+		t.Errorf("line inserted after line 1, the rest rewritten: n=%d err=%v", n, err)
+	}
 	if err := os.WriteFile(p, []byte(cases["edit"]), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := Open(p); err == nil {
 		t.Fatal("Open accepted a broken chain")
+	}
+}
+
+// A Log keeps the hash of the last line in memory and appends to the file it opened, so its next record breaks the
+// chain after an edit of that file. A Log opened after the edit takes the file as it finds it. An edited copy moved
+// over the file is a new file, and the Log goes on appending to the old one. In both cases the edit verifies.
+func TestEditWhileOpen(t *testing.T) {
+	for _, c := range []struct {
+		name           string
+		restart, moved bool
+		last           uint64 // the last seq that verifies; 0 if the chain must break
+	}{
+		{"edited", false, false, 0},
+		{"edited, then a restart", true, false, 4},
+		{"an edited copy moved over it", false, true, 3},
+	} {
+		p := filepath.Join(t.TempDir(), "audit.jsonl")
+		l, err := Open(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range 3 {
+			if err := l.Write(Event{Type: "access", Task: "t1", Decision: "allow"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		b, _ := os.ReadFile(p)
+		lines := strings.SplitAfter(string(b), "\n")
+		lines[2] = strings.Replace(lines[2], `"allow"`, `"deny"`, 1)
+		to := p
+		if c.moved {
+			to = p + ".new"
+		}
+		if err := os.WriteFile(to, []byte(strings.Join(lines, "")), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if c.moved {
+			if err := os.Rename(to, p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if c.restart {
+			l.Close()
+			if l, err = Open(p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := l.Write(Event{Type: "access", Task: "t1", Decision: "allow"}); err != nil {
+			t.Fatal(err)
+		}
+		l.Close()
+		if _, last, err := VerifyFile(p); c.last == 0 && !errors.Is(err, ErrBroken) || c.last != 0 && (err != nil || last != c.last) {
+			t.Errorf("%s: last=%d err=%v", c.name, last, err)
+		}
 	}
 }
 

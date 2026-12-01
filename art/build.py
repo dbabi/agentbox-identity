@@ -6,7 +6,12 @@ The palette, the 32x32 master (src/snib32.json), the wordmark font and the rende
 so this art sits next to agentbox's without a seam. tools/px.py and tools/sheet.py are agentbox's copies as is.
 
 Writes: art/snib-badge.json/.png/.svg (512 px), art/banner.png (1280x320), art/social-preview.png (1280x640),
-art/review.png (each image on white and GitHub dark, the pose at 1x, 2x, 4x and as a silhouette)."""
+art/review.png (each image on white and GitHub dark, the pose at 1x, 2x, 4x and as a silhouette).
+
+Checks: the badge grid's size, empty border and palette; that the wordmark and tagline cover only the background and
+its light shade; that the social preview is opaque; and, for each PNG that tools/px.py renders (badge, banner, social
+preview), its size and every pixel, against the palette colour of the pixel's grid cell. It does not check review.png
+or snib-badge.svg."""
 import json, os, struct, subprocess, sys, zlib
 
 sys.dont_write_bytecode = True
@@ -211,7 +216,8 @@ def read_png(path):  # px.py output only: 8-bit RGBA, filter 0 on every row
             idat += d[i + 8:i + 8 + n]
         i += 12 + n
     raw, st = zlib.decompress(idat), 4 * w + 1
-    return w, h, lambda x, y: tuple(raw[y * st + 1 + 4 * x:y * st + 5 + 4 * x])
+    assert len(raw) == h * st, path
+    return w, h, [raw[y * st:(y + 1) * st] for y in range(h)]  # each row, its filter byte first
 
 
 def render(name, rows, scale, want, keep_svg=False):
@@ -220,11 +226,10 @@ def render(name, rows, scale, want, keep_svg=False):
     subprocess.run([sys.executable, "-I", f"{A}/tools/px.py", path, f"{A}/{name}", "--scale", str(scale)], check=True)
     if not keep_svg:
         os.remove(f"{A}/{name}.svg")
-    w, h, at = read_png(f"{A}/{name}.png")
+    w, h, got = read_png(f"{A}/{name}.png")
     assert (w, h) == want, (name, w, h)
-    for y in range(0, h, scale):  # pixel-exact: each grid cell is its palette colour
-        for x in range(0, w, scale):
-            assert at(x, y) == at(x + scale - 1, y + scale - 1) == rgba(PAL[rows[y // scale][x // scale]]), (name, x, y)
+    for y, line in enumerate(got):  # pixel-exact: filter 0, then every pixel in its grid cell's palette colour
+        assert line == b"\0" + b"".join(bytes(rgba(PAL[c])) * scale for c in rows[y // scale]), (name, y)
 
 
 def review(banner_rows, social_rows):
@@ -258,4 +263,4 @@ if __name__ == "__main__":
     review(["".join(r) for r in b], ["".join(r) for r in s])
     for f in ("banner", "social-preview"):
         os.remove(f"{A}/{f}.json")  # rebuilt each run; the grids above are the source
-    print("ok: snib-badge 512, banner 1280x320, social-preview 1280x640, review.png; all pixel-exact")
+    print("ok: snib-badge 512, banner 1280x320, social-preview 1280x640: every pixel checked; review.png, snib-badge.svg: not checked")

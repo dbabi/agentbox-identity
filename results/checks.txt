@@ -1,45 +1,47 @@
-# 2026-11-30T10:49:27Z
+# 2026-12-01T04:45:00Z
 $ gofmt -l .
 $ go vet ./...
 ok
 $ go test -race -count=1 ./...
-ok  	github.com/dbabi/agentbox-identity/cmd/agentbox-identity	2.279s
-ok  	github.com/dbabi/agentbox-identity/internal/approval	1.487s
-ok  	github.com/dbabi/agentbox-identity/internal/audit	1.307s
-ok  	github.com/dbabi/agentbox-identity/internal/authority	2.945s
-ok  	github.com/dbabi/agentbox-identity/internal/broker	1.776s
-ok  	github.com/dbabi/agentbox-identity/internal/ids	2.339s
-ok  	github.com/dbabi/agentbox-identity/internal/jwt	2.134s
-ok  	github.com/dbabi/agentbox-identity/internal/policy	2.527s
-ok  	github.com/dbabi/agentbox-identity/internal/server	3.010s
-ok  	github.com/dbabi/agentbox-identity/internal/upstream	3.190s
+ok  	github.com/dbabi/agentbox-identity/cmd/agentbox-identity	11.089s
+ok  	github.com/dbabi/agentbox-identity/docs	2.787s
+ok  	github.com/dbabi/agentbox-identity/internal/approval	3.004s
+ok  	github.com/dbabi/agentbox-identity/internal/audit	2.259s
+ok  	github.com/dbabi/agentbox-identity/internal/authority	2.122s
+ok  	github.com/dbabi/agentbox-identity/internal/broker	1.652s
+ok  	github.com/dbabi/agentbox-identity/internal/ids	3.306s
+ok  	github.com/dbabi/agentbox-identity/internal/jwt	1.228s
+ok  	github.com/dbabi/agentbox-identity/internal/policy	1.619s
+ok  	github.com/dbabi/agentbox-identity/internal/server	10.511s
+ok  	github.com/dbabi/agentbox-identity/internal/upstream	2.430s
+ok  	github.com/dbabi/agentbox-identity/sandbox	6.135s
 $ shellcheck scripts/*.sh hack/*.sh sandbox/*.sh
 ok
 $ python3 -I art/build.py
-ok: snib-badge 512, banner 1280x320, social-preview 1280x640, review.png; all pixel-exact
+ok: snib-badge 512, banner 1280x320, social-preview 1280x640: every pixel checked; review.png, snib-badge.svg: not checked
 $ go test -run XXX -fuzz FuzzVerify -fuzztime 60s ./internal/jwt/
-fuzz: elapsed: 0s, gathering baseline coverage: 0/258 completed
-fuzz: elapsed: 0s, gathering baseline coverage: 258/258 completed, now fuzzing with 18 workers
-fuzz: elapsed: 3s, execs: 590539 (196775/sec), new interesting: 3 (total: 261)
-fuzz: elapsed: 6s, execs: 1172814 (194089/sec), new interesting: 3 (total: 261)
-fuzz: elapsed: 9s, execs: 1868585 (231940/sec), new interesting: 3 (total: 261)
-fuzz: elapsed: 12s, execs: 2531090 (220825/sec), new interesting: 4 (total: 262)
-fuzz: elapsed: 15s, execs: 3168183 (212432/sec), new interesting: 4 (total: 262)
-fuzz: elapsed: 18s, execs: 3708386 (180032/sec), new interesting: 4 (total: 262)
-fuzz: elapsed: 21s, execs: 4291056 (194201/sec), new interesting: 5 (total: 263)
-fuzz: elapsed: 24s, execs: 4971893 (226970/sec), new interesting: 5 (total: 263)
-fuzz: elapsed: 27s, execs: 5604567 (210918/sec), new interesting: 5 (total: 263)
-fuzz: elapsed: 30s, execs: 6111892 (169097/sec), new interesting: 5 (total: 263)
-fuzz: elapsed: 33s, execs: 6600828 (162981/sec), new interesting: 6 (total: 264)
-fuzz: elapsed: 36s, execs: 7060124 (153094/sec), new interesting: 6 (total: 264)
-fuzz: elapsed: 39s, execs: 7616869 (185554/sec), new interesting: 7 (total: 265)
-fuzz: elapsed: 42s, execs: 8168569 (183953/sec), new interesting: 7 (total: 265)
-fuzz: elapsed: 45s, execs: 8717011 (182815/sec), new interesting: 7 (total: 265)
-fuzz: elapsed: 48s, execs: 9298743 (193874/sec), new interesting: 7 (total: 265)
-fuzz: elapsed: 51s, execs: 9861668 (187657/sec), new interesting: 7 (total: 265)
-fuzz: elapsed: 54s, execs: 10457248 (198524/sec), new interesting: 8 (total: 266)
-fuzz: elapsed: 57s, execs: 11155656 (232822/sec), new interesting: 8 (total: 266)
-fuzz: elapsed: 1m0s, execs: 11689468 (177930/sec), new interesting: 8 (total: 266)
-fuzz: elapsed: 1m0s, execs: 11689468 (0/sec), new interesting: 8 (total: 266)
+fuzz: elapsed: 1s, gathering baseline coverage: 0/277 completed
+fuzz: elapsed: 1s, gathering baseline coverage: 277/277 completed, now fuzzing with 18 workers
+fuzz: elapsed: 4s, execs: 747822 (249158/sec), new interesting: 2 (total: 279)
+fuzz: elapsed: 7s, execs: 1617961 (290149/sec), new interesting: 2 (total: 279)
+fuzz: elapsed: 10s, execs: 2254582 (212181/sec), new interesting: 2 (total: 279)
+fuzz: elapsed: 13s, execs: 3190341 (311960/sec), new interesting: 2 (total: 279)
+fuzz: elapsed: 16s, execs: 4107447 (305722/sec), new interesting: 3 (total: 280)
+fuzz: elapsed: 19s, execs: 4998787 (297055/sec), new interesting: 3 (total: 280)
+fuzz: elapsed: 22s, execs: 5924205 (308538/sec), new interesting: 3 (total: 280)
+fuzz: elapsed: 25s, execs: 6980089 (351888/sec), new interesting: 3 (total: 280)
+fuzz: elapsed: 28s, execs: 7908719 (309501/sec), new interesting: 3 (total: 280)
+fuzz: elapsed: 31s, execs: 8516131 (202527/sec), new interesting: 3 (total: 280)
+fuzz: elapsed: 34s, execs: 9316547 (266764/sec), new interesting: 3 (total: 280)
+fuzz: elapsed: 37s, execs: 10122223 (268606/sec), new interesting: 5 (total: 282)
+fuzz: elapsed: 40s, execs: 10885580 (254296/sec), new interesting: 6 (total: 283)
+fuzz: elapsed: 43s, execs: 11709020 (274628/sec), new interesting: 7 (total: 284)
+fuzz: elapsed: 46s, execs: 12643562 (311446/sec), new interesting: 7 (total: 284)
+fuzz: elapsed: 49s, execs: 13603919 (320171/sec), new interesting: 7 (total: 284)
+fuzz: elapsed: 52s, execs: 14579959 (325361/sec), new interesting: 7 (total: 284)
+fuzz: elapsed: 55s, execs: 15523843 (314639/sec), new interesting: 7 (total: 284)
+fuzz: elapsed: 58s, execs: 16520137 (332024/sec), new interesting: 7 (total: 284)
+fuzz: elapsed: 1m1s, execs: 17377926 (286016/sec), new interesting: 7 (total: 284)
+fuzz: elapsed: 1m1s, execs: 17377926 (0/sec), new interesting: 7 (total: 284)
 PASS
-ok  	github.com/dbabi/agentbox-identity/internal/jwt	60.686s
+ok  	github.com/dbabi/agentbox-identity/internal/jwt	60.993s

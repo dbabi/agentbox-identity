@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs every v0 case against the real binaries on this machine: the daemon, the stand-in service and the sample agent.
+# Runs the steps below against the real binaries on this machine: the daemon, the stand-in service and the sample agent.
+# They cover some of the cases, not all: docs/wiki/Testing-and-Gates.md (Demo) lists which.
 # Usage: scripts/demo.sh. Listeners: 127.0.0.1:18180 (issuer) and 127.0.0.1:18182 (service).
 set -euo pipefail
 [ $# -eq 0 ] || { echo 'usage: scripts/demo.sh (no arguments; it prints to the terminal and writes no file)' >&2; exit 2; }

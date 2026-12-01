@@ -62,7 +62,8 @@ revoke the whole task at once.
 
 ## Quickstart
 
-You need Go 1.26 on macOS or Linux. Everything listens on 127.0.0.1 or on Unix sockets.
+You need Go 1.26.11 or later on macOS or Linux. On Linux, `go test -race` also needs a C compiler, such as gcc.
+Everything listens on 127.0.0.1 or on Unix sockets.
 
 1. Get the code and run the tests.
    ```sh
@@ -71,17 +72,20 @@ You need Go 1.26 on macOS or Linux. Everything listens on 127.0.0.1 or on Unix s
    go test -race ./...
    ```
 2. Run the demo. It builds `bin/agentbox-identity`, starts the daemon (127.0.0.1:18180) and a stand-in "notes"
-   service (127.0.0.1:18182), and walks through every case above. It prints `ALL PASS` at the end.
+   service (127.0.0.1:18182), and walks through the cases above, without containers. Its revoke step shows only that
+   the next request fails and the socket is gone. It prints `ALL PASS` at the end.
    ```sh
    scripts/demo.sh
    ```
 3. Or drive it by hand, in one shell. `-audit` puts the audit log in the temp directory. Its default,
-   `/var/lib/agentbox-identity`, needs root.
+   `/var/lib/agentbox-identity`, needs root. `task create` needs the daemon's control socket, so the loop waits up to
+   5 s for it.
    ```sh
    go build -o bin/agentbox-identity ./cmd/agentbox-identity
    D=$(mktemp -d /tmp/agent-identity-XXXX)
    bin/agentbox-identity serve -dir "$D" -policy config/policy.json -audit "$D/audit.jsonl" &
    bin/agentbox-identity upstream &
+   for _ in $(seq 50); do [ -S "$D/svc.sock" ] && break; sleep 0.1; done
    bin/agentbox-identity task create -dir "$D" -scope notes:read -ttl 5m
    ```
    `task create` prints the task id, the pass (`token`) and the socket. Then, with those values:
@@ -141,7 +145,7 @@ A second daemon on the same directory exits before it touches a socket or the lo
 | A forged or altered token | Ed25519 signature; strict parsing rejects other algorithms, unknown claims and other spellings. |
 | A task goes rogue | Revoke: the next request fails, and the socket closes once requests already forwarded finish. |
 | A risky request | A rule can require a human's approval for each such request. |
-| Hiding an access | Every request is logged before it is forwarded; an edited or deleted line breaks the hash chain. |
+| Hiding an access | Every request is logged before it is forwarded. An edited, deleted or inserted line breaks the hash chain, unless it is at the end or every line after it is rewritten too (see the limits below). |
 | A task floods its socket to fill the disk | Each task socket has a rate limit. A run of refused requests leaves one record. |
 | A task floods the approval list | At most 10 of its requests wait at once. One more gets 429 `approval_limit`. |
 | A task or a local process holds connections open | Each listener closes stalled and idle connections. A task socket serves at most 32 at once. |
@@ -150,11 +154,17 @@ A second daemon on the same directory exits before it touches a socket or the lo
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
-Limits: removing the last lines of the audit log, or its oldest segments, can't be detected from the files alone. The
-actor named in control records is the caller's own label, not an authenticated name. Revoke waits at most 2 s for
-requests already forwarded to the service. A request still running after that is cut off, and the service may still
-finish it. A reply is cut off once it has run for the approval timeout plus 1 minute, so long streams don't fit. The
-design and its tradeoffs are in [DECISIONS.md](DECISIONS.md).
+Limits: the audit chain has no key, and only the running daemon holds its last hash, in memory. So whoever can write
+the log, such as the daemon's user or root, can edit its last line or add lines at the end. They can also edit, delete
+or insert any line and rewrite every line after it. If they change the file while the daemon has it open, the daemon's
+next record breaks the chain. But `audit verify` passes if they edit the log while the daemon is stopped, or if the
+daemon restarts before its next record. It also passes if they move an edited copy over the log. The daemon then goes
+on writing to the old file, which no longer has a name, and those records are lost when it stops. Removing the last
+lines of the audit log, or its oldest segments, can't be detected from the files alone either. The actor named in
+control records is the caller's own label, not an authenticated name. Revoke waits at most 2 s for requests already
+forwarded to the service. A request still running after that is cut off, and the service may still finish it. A reply
+is cut off once it has run for the approval timeout plus 1 minute, so long streams don't fit. The design and its
+tradeoffs are in [DECISIONS.md](DECISIONS.md).
 
 ## Testing
 

@@ -53,6 +53,7 @@ jobs:
       # docs/STYLE.md: planning jargon, evidence outside Testing-and-Gates.md, private paths, broken relative links
       - run: hack/docs-lint.sh
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
-      # the art is built from source: a rebuild must check every pixel and change nothing
+      # the art is built from source: a rebuild must change nothing, and pass build.py's checks, which cover every
+      # pixel of the badge, banner and social preview PNGs
       - name: art rebuilds byte for byte
         run: python3 -I art/build.py && git diff --exit-code art/
