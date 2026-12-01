@@ -30,7 +30,7 @@ import (
 // task its token names if the token's signature is valid, even when the token is refused. Path is the target the
 // service gets, or, if the request is refused before the broker strips /svc/<service>, the whole target the agent sent.
 type Event struct {
-	Type     string `json:"type"` // task_create, task_revoke, access, approval_wait, approval_decide, rotate
+	Type     string `json:"type"` // task_create, task_revoke, task_expire, access, access_done, approval_wait, approval_decide, rotate
 	Task     string `json:"task,omitempty"`
 	Jti      string `json:"jti,omitempty"`
 	Decision string `json:"decision,omitempty"` // allow or deny

@@ -51,6 +51,23 @@ func TestScopeAndAudience(t *testing.T) {
 	}
 }
 
+// The service allows 1 s of clock skew: it takes an access token until 1 s past its exp, and no later.
+func TestLeeway(t *testing.T) {
+	s, _ := jwt.NewSigner()
+	exp := time.Unix(1_800_000_030, 0)
+	tok, _ := s.Sign(jwt.Claims{Iss: "iss", Sub: "task:t1", Aud: "svc:notes", Exp: exp.Unix(), Jti: "j", Task: "t1", Scope: "notes:read"})
+	for at, want := range map[time.Duration]int{999 * time.Millisecond: 200, time.Second: 401} {
+		svc := &Service{Name: "notes", Issuer: "iss", Keys: func(bool) (jwt.KeySet, error) { return s.KeySet(), nil }, Now: func() time.Time { return exp.Add(at) }}
+		req := httptest.NewRequest("GET", "/notes", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		w := httptest.NewRecorder()
+		svc.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Errorf("at exp+%v: %d, want %d", at, w.Code, want)
+		}
+	}
+}
+
 // stubIssuer stands in for the daemon's discovery listener. It serves the JWKS of the signer in key and counts the
 // fetches. With no signer, as before the daemon is up, it answers 503.
 type stubIssuer struct {

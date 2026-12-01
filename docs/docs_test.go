@@ -80,6 +80,9 @@ func TestQuickstartWaitsForDaemon(t *testing.T) {
 		}
 	}
 	script := strings.Join(wait, "\n")
+	// The loop gives up after 5 s on its own. Under heavy load that cap, not the socket, could end it, so lift the
+	// cap: then only the socket can end the wait.
+	script = strings.Replace(script, "$(seq 50)", "$(seq 6000)", 1)
 	if !strings.Contains(script, `"$D/svc.sock"`) {
 		t.Fatalf("nothing between serve and task create waits for $D/svc.sock: %q", script)
 	}
@@ -111,7 +114,7 @@ func TestQuickstartWaitsForDaemon(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(20 * time.Second):
 		t.Fatal("the wait goes on with the socket there")
 	}
 }
@@ -131,7 +134,8 @@ func TestTimesInResults(t *testing.T) {
 		}
 	}
 	wiki, _ := filepath.Glob("../docs/wiki/*.md")
-	for _, f := range append(wiki, "../README.md", "../DECISIONS.md", "../STATUS.md") {
+	design, _ := filepath.Glob("../docs/design/*.md")
+	for _, f := range append(append(wiki, design...), "../README.md", "../DECISIONS.md", "../STATUS.md") {
 		for _, m := range re.FindAllStringSubmatch(read(t, f), -1) {
 			// The digits the doc gives: "140" has two, "0.8" one, "1.06" three.
 			digits := m[1]
@@ -146,6 +150,20 @@ func TestTimesInResults(t *testing.T) {
 			}) {
 				t.Errorf("%s: no results file holds %s", f, m[0])
 			}
+		}
+	}
+}
+
+// The README, PLAN and Testing-and-Gates quote the time from git clone to ALL PASS, and results/quickstart.txt must hold
+// it. TestTimesInResults reads only µs and ms, so before, no test checked this time.
+func TestQuickstartTime(t *testing.T) {
+	m := regexp.MustCompile(`first success, from git clone to ALL PASS: (\d+) s`).FindStringSubmatch(read(t, "../results/quickstart.txt"))
+	if m == nil {
+		t.Fatal("results/quickstart.txt has no first-success line")
+	}
+	for _, f := range []string{"../README.md", "../docs/design/PLAN.md", "../docs/wiki/Testing-and-Gates.md"} {
+		if text := strings.Join(strings.Fields(read(t, f)), " "); !strings.Contains(text, "took "+m[1]+" s") {
+			t.Errorf("%s doesn't say it took the %s s that results/quickstart.txt holds", f, m[1])
 		}
 	}
 }

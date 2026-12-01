@@ -254,8 +254,18 @@ func TestMintAccess(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Capped at the task's own expiry (10 s), not AccessTTL (30 s).
-	if ac.Exp != claims.Exp || ac.Task != "task_000000000000000000000000T1" || ac.Act == nil || ac.Act.Sub != BrokerAudience || ac.Jti == claims.Jti {
+	if ac.Exp != claims.Exp || ac.Scope != "notes:read" || ac.Task != "task_000000000000000000000000T1" || ac.Act == nil || ac.Act.Sub != BrokerAudience || ac.Jti == claims.Jti {
 		t.Fatalf("access claims %+v", ac)
+	}
+	// From a pass that outlives it, an access token lives 30 s from its mint time, which is its iat and nbf.
+	long, _, _ := a.CreateTask("task_000000000000000000000000T2", []string{"notes:read"}, time.Minute)
+	lc, _ := a.Authenticate(long)
+	lat, err := a.MintAccess(lc, "notes", "notes:read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lac, err := jwt.Verify(lat, a.KeySet(), jwt.Expect{Iss: a.Issuer, Aud: "svc:notes", Now: c.t}); err != nil || lac.Exp-lac.Iat != 30 || lac.Iat != c.t.Unix() || lac.Nbf != lac.Iat {
+		t.Fatalf("access token of a 1 min pass: %+v, %v", lac, err)
 	}
 	// An access token is not a task token: the broker refuses it.
 	if _, err := a.Authenticate(at); !errors.Is(err, jwt.ErrAud) {

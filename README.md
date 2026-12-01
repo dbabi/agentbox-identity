@@ -22,7 +22,8 @@ agentbox keeps credentials out of tasks: brokers hold the keys and act for the t
 rule to private services, such as an internal API, a ticket tracker or a database front end. Each task gets:
 
 - **A task pass.** A token from a local OIDC issuer, made for one agentbox task (`task_<ULID>`). It names the task,
-  lists its scopes, such as `notes:read`, and lives from 1 second to 1 hour.
+  lists its scopes, such as `notes:read`, and lives from 1 second to 1 hour. Its expiry is rounded down to a whole
+  second.
 - **Its own socket.** The pass works only on that socket, the only path out of the task's container.
 
 The broker behind that socket limits how fast each task sends, then checks every request against policy and logs it.
@@ -32,24 +33,34 @@ revoke the whole task at once.
 
 ## Status
 
-**Works today**, on one Mac or Linux machine, and in containers with no network under crun, runc and gVisor:
+Early alpha. Milestones 1 and 2 of 7 are done; milestone 3 is in progress ([Roadmap](#roadmap)).
 
-- A sample agent reaches a stand-in private service with its task pass, and only through its own socket.
-- An expired pass, a pass out of scope, or a pass on another task's socket is refused.
-- Revoke takes effect on the next request. It lets requests already forwarded to the service finish, then closes the
-  task's socket and its connections.
-- A rule can make each matching request wait until a human approves or denies it.
-- Every request within a task's rate limit is logged with its task in a hash-chained audit log, and `audit verify`
-  checks the chain.
+**Works today**, on one Mac or Linux machine, and in containers with no network under crun, runc and gVisor
+([results/sandbox.txt](results/sandbox.txt)):
+
+- A sample agent reaches a stand-in private service with its task pass, and only through its own socket
+  ([results/demo.txt](results/demo.txt)).
+- An expired pass, a pass out of scope, or a pass on another task's socket is refused
+  ([results/demo.txt](results/demo.txt)).
+- Revoke takes effect on the next request. It lets requests already forwarded to the service finish, for up to 2 s,
+  then closes the task's socket and its connections
+  ([revoke tests](docs/wiki/Testing-and-Gates.md#unit-and-integration-tests)).
+- A rule can make each matching request wait until a human approves or denies it
+  ([results/demo.txt](results/demo.txt)).
+- Every request the broker sees within a task's rate limit is logged in a hash-chained audit log. A record names the
+  socket's task, and also the pass's task when the pass's signature is valid, even on an expired pass. `audit verify`
+  checks the chain ([results/demo.txt](results/demo.txt)).
 
 **Not yet:**
 
-- Running inside agentbox. agentbox's rootd does not create tasks here or mount the socket into containers yet.
-- Unprivileged agents: inside the container the agent runs as root; agentbox's per-agent socket groups come with the
-  integration.
-- Per-task network identities (option B in [DECISIONS.md](DECISIONS.md)) for services that are not HTTP.
-- Approving a rule for a task's whole life. Today each request is approved on its own.
-- Persistence. A restart revokes every task, by design: the signing key exists only in memory.
+- A release to install. Today you build from source; signed releases, `install.sh` and a systemd unit come in
+  milestone 4.
+- Unprivileged agents: the agent runs as root inside its container, and only root or the daemon's own user can mount
+  its socket (#11).
+- A pinned CA for HTTPS upstreams (HTTPS itself works), services on other hosts, and a package for services to check access tokens
+  (milestone 5).
+- Tasks in Firecracker or Kata VMs. A VM can't mount the task socket, so it must cross over vsock, a host-to-VM socket
+  (milestone 6).
 
 ## Why
 
@@ -58,26 +69,28 @@ revoke the whole task at once.
 - **Narrow and short beats long and wide.** One task, its listed scopes, its lifetime. Each forwarded request carries a
   token for one service and one scope.
 - **Every access is a decision.** Policy runs per request, not once at login, so it can stop a task mid-way.
-- **A person stays in charge.** Risky requests wait for approval, and revoke is immediate.
+- **A person stays in charge.** Risky requests wait for approval, and revoke takes effect on the next request.
+- **It costs little.** The broker adds about 276 µs per request at p50 over a direct call, measured on a Mac busy
+  with other work ([results/latency.txt](results/latency.txt)).
 
 ## Quickstart
 
-You need Go 1.26.11 or later on macOS or Linux. On Linux, `go test -race` also needs a C compiler, such as gcc.
-Everything listens on 127.0.0.1 or on Unix sockets.
+You need Go 1.26.11 or later on macOS or Linux, plus `curl`, which the demo uses. On Linux, `go test -race` also needs a
+C compiler, such as gcc.
+Everything listens on 127.0.0.1 or on Unix sockets. From `git clone` to the demo's `ALL PASS` took 24 s on an Apple M5
+Pro Mac. Go was already installed, and the Go build and module caches were empty
+([results/quickstart.txt](results/quickstart.txt)).
 
-1. Get the code and run the tests.
+1. Get the code and run the demo. It builds `bin/agentbox-identity` and starts the daemon (127.0.0.1:18180) and a
+   stand-in "notes" service (127.0.0.1:18182). Then it runs an agent through allowed and refused requests, an approval
+   and a revoke, without containers. Its revoke step shows only that the next request fails and the socket is gone. It
+   prints `ALL PASS` at the end.
    ```sh
    git clone https://github.com/dbabi/agentbox-identity.git
    cd agentbox-identity
-   go test -race ./...
-   ```
-2. Run the demo. It builds `bin/agentbox-identity`, starts the daemon (127.0.0.1:18180) and a stand-in "notes"
-   service (127.0.0.1:18182), and walks through the cases above, without containers. Its revoke step shows only that
-   the next request fails and the socket is gone. It prints `ALL PASS` at the end.
-   ```sh
    scripts/demo.sh
    ```
-3. Or drive it by hand, in one shell. `-audit` puts the audit log in the temp directory. Its default,
+2. Or drive it by hand, in one shell. `-audit` puts the audit log in the temp directory. Its default,
    `/var/lib/agentbox-identity`, needs root. `task create` needs the daemon's control socket, so the loop waits up to
    5 s for it.
    ```sh
@@ -94,10 +107,16 @@ Everything listens on 127.0.0.1 or on Unix sockets.
    bin/agentbox-identity task revoke -dir "$D" <task>
    bin/agentbox-identity audit verify "$D/audit.jsonl"
    ```
+3. Run the tests.
+   ```sh
+   go test -race ./...
+   ```
 
 ## Features
 
-- **Issuer.** Ed25519 (EdDSA) tokens with standard OIDC discovery (`/.well-known/openid-configuration`,
+### Built
+
+- **Issuer.** Ed25519 (EdDSA) tokens with OIDC-style discovery (`/.well-known/openid-configuration`,
   `/jwks.json`). The key is made at start and never written to disk.
 - **Strict tokens.** One algorithm, one audience, known claims only, one valid spelling per token. No JWT library.
 - **Broker.** Checks issuer, audience, expiry, revocation, socket, policy rule and scope, then exchanges the pass for an
@@ -116,13 +135,33 @@ Everything listens on 127.0.0.1 or on Unix sockets.
   the task list a minute after it expires or is revoked. Approval ids are random, so an id from before a restart
   matches no new request. Deciding on a request that timed out, or whose agent hung up, returns 409.
 
+### Designed, not built
+
+Each is an issue in its milestone; [docs/design/ARCHITECTURE.md](docs/design/ARCHITECTURE.md) has the design.
+
+- **Releases and install** (milestone 4): signed tarballs with SHA-256 sums, `version` (#82), `install.sh`, a
+  hardened systemd unit, a launchd agent for macOS, `doctor` (checks an install and names what is wrong),
+  `policy check`, `audit archive` (#89), upgrade and uninstall.
+- **Non-root agents** (#11): each task's socket gets its agent's group, mode 0660, so rootless runtimes can mount it.
+- **Peer credentials** (#12): control records name the caller's uid from the kernel, not from the request.
+- **A detectable audit tail** (#13): on Linux the daemon notes its newest record in the systemd journal each second,
+  and `audit verify -journal` fails when the log ends before it.
+- **Durable audit records** (#81, #88): the records that allow an action are on disk before it goes on, and a crash
+  mid-write leaves a `torn` record, not a log that won't open.
+- **Header checks** (#87): a method override or an upgrade gets 400, and identity headers that a proxy sets never
+  reach the service.
+- **Services** (milestone 5): a pinned CA for HTTPS upstreams, a `verify` package, checks with common JWT libraries,
+  a published issuer URL for services on other hosts (#92), access tokens bound to their request (#93), a response
+  timeout per service (#94), approval of a rule for a task's life, policy reload, `approvals watch`.
+- **KVM sandboxes** (milestone 6): Firecracker and Kata, with the task socket over vsock, a host-to-VM socket.
+
 ## Architecture
 
 ```
  task container (no network)          host                                  private service
  ┌──────────────┐   identity.sock   ┌──────────────────────────────┐  HTTP   ┌───────────────┐
  │ agent + pass ├──────────────────►│ broker: verify, bind, policy,├────────►│ accepts only  │
- └──────────────┘  (only way out)   │ approve?, audit, exchange    │ access  │ svc:<name>    │
+ └──────────────┘  (only way out)   │ approve?, exchange, audit    │ access  │ svc:<name>    │
                                     ├──────────────────────────────┤ token   │ tokens        │
  human / rootd ───── svc.sock ─────►│ issuer + task registry       │◄────────┤ fetches JWKS  │
                                     └──────────────────────────────┘ jwks    └───────────────┘
@@ -136,23 +175,28 @@ may open it. Each directory above it must belong to root or that user. If others
 bit, as `/tmp` has, so they can't rename what is in it. The daemon refuses any other directory rather than change it.
 A second daemon on the same directory exits before it touches a socket or the log.
 
+The full design, with every decision and its evidence, is in
+[docs/design/ARCHITECTURE.md](docs/design/ARCHITECTURE.md); the plan is in [docs/design/PLAN.md](docs/design/PLAN.md).
+
 ## Security model
 
 | Threat | What stops it |
 |---|---|
 | A pass leaks out of a task | Services refuse it (wrong audience). The broker refuses it on any other task's socket. |
-| An access token leaks | Good for one service, one scope, at most 30 seconds. |
+| An access token leaks | Good for one service, one scope and 30 seconds, plus the clock skew that service allows (1 second at the stand-in service). Within that time it works for any request of its scope at that service (#93). |
 | A forged or altered token | Ed25519 signature; strict parsing rejects other algorithms, unknown claims and other spellings. |
-| A task goes rogue | Revoke: the next request fails, and the socket closes once requests already forwarded finish. |
-| A risky request | A rule can require a human's approval for each such request. |
+| A task goes rogue | Revoke: the next request fails, and the socket closes once requests already forwarded finish, or after 2 s. |
+| A risky request | A rule can require a human's approval for each such request. The human sees the method, target and scope, not the body. |
 | Hiding an access | Every request is logged before it is forwarded. An edited, deleted or inserted line breaks the hash chain, unless it is at the end or every line after it is rewritten too (see the limits below). |
 | A task floods its socket to fill the disk | Each task socket has a rate limit. A run of refused requests leaves one record. |
 | A task floods the approval list | At most 10 of its requests wait at once. One more gets 429 `approval_limit`. |
-| A task or a local process holds connections open | Each listener closes stalled and idle connections. A task socket serves at most 32 at once. |
+| A task or a local process holds connections open | Task sockets and the discovery listener close stalled and idle connections and cap how many are open; a task socket serves at most 32 at once. The control socket has header and idle timeouts only (#85). |
 | A task fills its socket's directory to stall its revoke | The daemon removes at most 100 entries there, and follows no link out of it. |
 | Another user prepares or swaps the runtime directory | The daemon refuses a directory it doesn't own, one that others can open, and one that others could rename. |
 
-To report a vulnerability, see [SECURITY.md](SECURITY.md).
+Each row has tests that run in CI; [docs/wiki/Testing-and-Gates.md](docs/wiki/Testing-and-Gates.md) names them, and
+[results/checks.txt](results/checks.txt) holds a local run of them. To report a vulnerability, see
+[SECURITY.md](SECURITY.md).
 
 Limits: the audit chain has no key, and only the running daemon holds its last hash, in memory. So whoever can write
 the log, such as the daemon's user or root, can edit its last line or add lines at the end. They can also edit, delete
@@ -163,34 +207,42 @@ on writing to the old file, which no longer has a name, and those records are lo
 lines of the audit log, or its oldest segments, can't be detected from the files alone either. The actor named in
 control records is the caller's own label, not an authenticated name. Revoke waits at most 2 s for requests already
 forwarded to the service. A request still running after that is cut off, and the service may still finish it. A reply
-is cut off once it has run for the approval timeout plus 1 minute, so long streams don't fit. The design and its
-tradeoffs are in [DECISIONS.md](DECISIONS.md).
-
-## Testing
-
-Test results and measurements are in [docs/wiki/Testing-and-Gates.md](docs/wiki/Testing-and-Gates.md).
+is cut off once it has run for the approval timeout plus 1 minute, so long streams don't fit. A restart revokes every
+task, by design: the signing key exists only in memory. While the daemon is down, any local user can serve its own
+keys on the discovery port. A service that then fetches keys again would accept that user's tokens. On Linux,
+milestone 4 closes this (#90). The broker passes the agent's other headers on as sent, such as a method override that
+a service may act on (#87). The threats, what holds and what doesn't are in
+[the security model in ARCHITECTURE.md](docs/design/ARCHITECTURE.md#11-security-model).
 
 ## Roadmap
 
-1. **Done:** option A on one machine: issuer, broker, policy, approvals, revoke, audit.
-2. **Done:** the sample agent in containers with no network under crun, runc and gVisor, holding only its socket.
-3. **Planned:** option B, per-task network identities on a local Headscale, for services that are not HTTP.
-4. **Planned:** agentbox integration: rootd creates the task when it starts a container, and approvals use agentbox's
-   approval flow.
+Each milestone ends in a gate: a list of checks that must pass before the next milestone starts. The gates are on the
+[milestones page](https://github.com/dbabi/agentbox-identity/milestones) and in [PLAN.md](docs/design/PLAN.md).
+
+1. **Option A on one machine: done.** Option A is the HTTP broker this page describes: issuer, broker, policy,
+   approvals, revoke, audit, control socket, demo.
+2. **Sandboxed tasks: done.** The agent in containers with no network under crun, runc and gVisor.
+3. **Hardening: in progress.** Fixes for every confirmed finding of a full code review (done), non-root agents,
+   peer credentials, a detectable audit tail, durable audit records, header checks, 24 h of fuzzing.
+4. **Install and operate: next.** Signed releases, `install.sh`, a systemd unit, `doctor` (checks an install and names
+   what is wrong), upgrade and uninstall.
+5. **Services and operators: planned.** A pinned CA for HTTPS upstreams, the `verify` package, checks with common JWT libraries,
+   services on other hosts, policy reload.
+6. **KVM sandboxes: planned.** Firecracker, Kata and gVisor's KVM platform on bare-metal KVM.
+7. **Benchmark and first release: planned.** Benchmarks, an attack suite, clean-machine Quickstarts, an outside
+   review, and a signed v1.0.0.
 
 ## Contributing
 
-Every change starts with an issue; [AGENTS.md](AGENTS.md) has the flow. Run `go vet ./...`, `go test -race ./...` and
-`gofmt -l .` before a change. Run `shellcheck scripts/*.sh hack/*.sh sandbox/*.sh` for
-scripts and `hack/docs-lint.sh` for docs; [docs/STYLE.md](docs/STYLE.md) is the docs standard.
+Every change starts with an issue; [AGENTS.md](AGENTS.md) has the flow. Run `go vet ./...`, `go test -race ./...`,
+`gofmt -l .` and `scripts/demo.sh` before a change. CI also runs staticcheck, govulncheck and the art rebuild. Run
+`shellcheck scripts/*.sh hack/*.sh sandbox/*.sh` for scripts and `hack/docs-lint.sh` for docs;
+[docs/STYLE.md](docs/STYLE.md) is the docs standard.
+Test results and measurements are in [docs/wiki/Testing-and-Gates.md](docs/wiki/Testing-and-Gates.md).
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE).
-
-## Acknowledgements
-
-Snib, the art tools, the task id format and the audit chain come from
+Apache-2.0. See [LICENSE](LICENSE). Snib, the art tools, the task id format and the audit chain come from
 [agentbox](https://github.com/dbabi/agentbox). The badge pose is new; see [art/README.md](art/README.md).
 
 <p align="center"><img src="art/snib-badge.png" alt="Snib, the agentbox mascot, holding up its task pass" width="128"></p>

@@ -1,22 +1,22 @@
-# 2026-11-30T01:41:39Z Apple M5 Pro go version go1.26.11 darwin/arm64
-# load before run: 18:41  up 1 day,  7:03, 2 users, load averages: 24.14 65.30 62.35
+# 2026-12-01T07:45:12Z Apple M5 Pro go version go1.26.11 darwin/arm64 at db184b6
+# load before run: load averages: 48.66 28.08 29.27
 $ go test -run XXX -bench . -benchmem ./internal/jwt/
 goos: darwin
 goarch: arm64
 pkg: github.com/dbabi/agentbox-identity/internal/jwt
 cpu: Apple M5 Pro
-BenchmarkSign-18      	   66540	     15641 ns/op	    2050 B/op	      13 allocs/op
-BenchmarkVerify-18    	   29104	     39773 ns/op	    2768 B/op	      30 allocs/op
+BenchmarkSign-18      	   51120	     26530 ns/op	    2050 B/op	      13 allocs/op
+BenchmarkVerify-18    	   10000	    108738 ns/op	    1489 B/op	      26 allocs/op
 PASS
-ok  	github.com/dbabi/agentbox-identity/internal/jwt	2.432s
+ok  	github.com/dbabi/agentbox-identity/internal/jwt	3.100s
 
 $ AID_BENCH=1 go test -count=1 -run TestLatencyReport -v ./internal/server/
 === RUN   TestLatencyReport
-direct to service (loopback TCP)   n=5000  p50=141.084µs p90=211.375µs p99=374.875µs max=2.519833ms
-agent -> broker socket -> service  n=5000  p50=283.125µs p90=403.458µs p99=1.062334ms max=5.119083ms
-revoke, then next request denied   n=200   p50=501.958µs p90=739.458µs p99=3.336792ms max=4.034167ms
-broker overhead at p50: 142.041µs
---- PASS: TestLatencyReport (2.97s)
+direct to service (loopback TCP)   n=5000  p50=271.792µs p90=562.5µs   p99=2.324208ms max=52.266917ms
+agent -> broker socket -> service  n=5000  p50=547.458µs p90=1.245291ms p99=4.77525ms max=53.970875ms
+revoke, then next request denied   n=200   p50=1.141875ms p90=2.920417ms p99=12.962125ms max=35.940792ms
+broker overhead at p50: 275.666µs
+--- PASS: TestLatencyReport (7.18s)
 PASS
-ok  	github.com/dbabi/agentbox-identity/internal/server	3.491s
-# load after run: 18:41  up 1 day,  7:03, 2 users, load averages: 26.93 65.20 62.33
+ok  	github.com/dbabi/agentbox-identity/internal/server	7.799s
+# load after run: load averages: 52.12 29.85 29.87

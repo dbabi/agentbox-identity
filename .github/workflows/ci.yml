@@ -50,7 +50,8 @@ jobs:
       - run: go vet ./...
       - run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
       - run: shellcheck scripts/*.sh hack/*.sh sandbox/*.sh
-      # docs/STYLE.md: planning jargon, evidence outside Testing-and-Gates.md, private paths, broken relative links
+      # docs/STYLE.md: planning jargon, commit hashes, suite IDs and pass counts outside Testing-and-Gates.md, private
+      # paths and keys, broken relative links
       - run: hack/docs-lint.sh
       - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
       # the art is built from source: a rebuild must change nothing, and pass build.py's checks, which cover every
