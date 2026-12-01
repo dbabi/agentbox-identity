@@ -33,9 +33,11 @@ Art: `python3 -I art/build.py` (banner, social preview, badge pose).
 
 ## Sandbox run (done)
 
-`sandbox/gate.sh` passes under crun, runc, gVisor systrap and gVisor KVM, plus a host-network control
-([results/sandbox.txt](results/sandbox.txt)). Container start p50: crun 103 ms, runc 229 ms, gVisor systrap 125 ms
-([results/startup.txt](results/startup.txt)).
+`sandbox/gate.sh` passed under crun, runc, gVisor systrap and gVisor KVM, plus a host-network control
+([results/sandbox.txt](results/sandbox.txt)). Since that run, the gate also checks that no link but loopback exists,
+and each negative check has a control (`TestCheck`, `TestEveryCheckHasAControl`). `sandbox/lima.yaml` now installs
+the VM's tools. These changes have not run in the VM yet. Container start p50: crun 103 ms, runc 229 ms, gVisor
+systrap 125 ms ([results/startup.txt](results/startup.txt)).
 
 **Found:** nested KVM works in a Lima vz VM (`/dev/kvm` is there; single gVisor KVM runs pass), but about 10 gVisor
 KVM-platform starts in a row kill the whole VM (VZ error state). It happened twice, the second time on a fresh boot

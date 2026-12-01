@@ -9,6 +9,7 @@ VM=agent-identity-sandbox
 [ $# -gt 0 ] || set -- crun runc runsc-systrap runsc-kvm
 GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -o bin/linux-arm64/agentbox-identity ./cmd/agentbox-identity
 echo "# $(date -u +%FT%TZ), VM $VM"
+# A missing tool stops the gate here. sed, unlike head, reads all of each version's output, so none dies of SIGPIPE.
 # shellcheck disable=SC2016 # expanded in the guest
-limactl shell "$VM" -- bash -c 'uname -sr; echo "kvm: $(ls /dev/kvm 2>&1)"; podman --version; crun --version | head -1; runc --version | head -1; runsc --version | head -1'
+limactl shell "$VM" -- bash -c 'set -eo pipefail; uname -sr; echo "kvm: $(ls /dev/kvm 2>&1)"; podman --version; crun --version | sed -n 1p; runc --version | sed -n 1p; runsc --version | sed -n 1p'
 limactl shell "$VM" -- sudo bash /repo/sandbox/run.sh /repo/bin/linux-arm64/agentbox-identity "$@"

@@ -79,7 +79,7 @@ You need Go 1.26 on macOS or Linux. Everything listens on 127.0.0.1 or on Unix s
    `/var/lib/agentbox-identity`, needs root.
    ```sh
    go build -o bin/agentbox-identity ./cmd/agentbox-identity
-   D=$(mktemp -d /tmp/agentbox-identity-XXXX)
+   D=$(mktemp -d /tmp/agent-identity-XXXX)
    bin/agentbox-identity serve -dir "$D" -policy config/policy.json -audit "$D/audit.jsonl" &
    bin/agentbox-identity upstream &
    bin/agentbox-identity task create -dir "$D" -scope notes:read -ttl 5m

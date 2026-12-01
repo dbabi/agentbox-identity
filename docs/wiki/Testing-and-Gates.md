@@ -11,7 +11,9 @@ An Apple M5 Pro Mac, macOS 26, Go 1.26.11. The machine was shared with other vir
 
 `go test -race ./...` covers each package. The end-to-end tests in `internal/server` use real Unix sockets, the
 control API and the stand-in service. The CLI's tests run it as a process of its own against a real control socket,
-and check its exit code and output. Output: [results/checks.txt](../../results/checks.txt).
+and check its exit code and output. The tests in `sandbox` need no VM. They run the in-container check, the version
+banner and the scripts' choice of runtime, with stand-ins for the tools. They read `lima.yaml` and the scripts for
+the rest. Output: [results/checks.txt](../../results/checks.txt).
 
 | Case | Tests |
 |---|---|
@@ -66,6 +68,11 @@ and check its exit code and output. Output: [results/checks.txt](../../results/c
 | A create fails on a task dir that is still there, so a symlink its agent swaps in for the socket changes no file's mode | `TestFailedCreateFreesID` |
 | A revoke removes at most 100 entries that an agent planted in its dir, enters no tree, and follows no symlink | `TestRevokeWithPlantedDir` |
 | Token parsing: `alg: none`, HS256, unknown or repeated claims, names in another case, forged signature, other spellings | `TestRejects`, `FuzzVerify` |
+| `sandbox/lima.yaml` installs every tool the gate calls, with gVisor from its signed apt repository; the gate stops when any tool is missing | `TestLimaInstallsTools`, `TestBannerStopsOnMissingTool` |
+| The check in each sandbox container fails on a service port it can reach, a link besides loopback, an `ip` that fails, and a task still served with no revoke | `TestCheck` |
+| Each negative check of the sandbox run has a control that must fail it with that check's exit code | `TestEveryCheckHasAControl` |
+| `sandbox/run.sh` and `sandbox/startup.sh` refuse a runtime they don't know | `TestUnknownRuntimeRefused` |
+| Containers and temp dirs have the `agent-identity` prefix | `TestAgentIdentityPrefix` |
 
 `FuzzVerify` replaces one span of a token it signed with up to 16 bytes the fuzzer picks. It fails if `Verify` accepts
 the result. No change outside the signature segment passes the signature check, so the payload parsing and the claim
@@ -98,10 +105,15 @@ heavier load measured 340 µs. The revoke time is the revoke call plus the next 
 ## Sandbox
 
 `sandbox/gate.sh` runs the agent in a task container with no network, in a Lima VM (Ubuntu 26.04.1, 4 vCPUs, 4 GiB,
-nested virtualization on). The container's root holds only the static binary and a static busybox. Its only mount is
-the task's socket directory. From inside, it checks three things: the agent reaches the service through the socket; a
-TCP connect to the service port fails; and after the host revokes the task, the same running container is cut off.
-Output: [results/sandbox.txt](../../results/sandbox.txt).
+nested virtualization on). `sandbox/lima.yaml` makes the VM, and its first boot installs the container tools. The
+container's root holds only the static binary and a static busybox. Its only mount is the task's socket directory.
+From inside, it checks three things: the agent reaches the service through the socket; a TCP connect to the service
+port fails, and no link but loopback exists; and after the host revokes the task, the same running container is cut
+off. Three control runs under crun must each fail one check. The host's network fails the TCP check, podman's bridge
+network fails the loopback check, and a run with no revoke fails the revoke check.
+
+The last run predates the loopback check and the bridge and revoke controls. Output:
+[results/sandbox.txt](../../results/sandbox.txt).
 
 | Runtime | Result | Interfaces inside |
 |---|---|---|
@@ -111,8 +123,8 @@ Output: [results/sandbox.txt](../../results/sandbox.txt).
 | gVisor, KVM platform (nested KVM) | pass | none at all |
 | Control: crun with the host's network | fails the no-network check, as it must | |
 
-gVisor reaches a host Unix socket only with `--host-uds=open`. The control run exists because a first version of the
-check was vacuous: busybox `nc` has no `-z`, so the probe "failed" even with a network. The control caught it.
+gVisor reaches a host Unix socket only with `--host-uds=open`. The host-network control exists because a first version
+of the check was vacuous: busybox `nc` has no `-z`, so the probe "failed" even with a network. The control caught it.
 
 ## Container start
 
@@ -137,3 +149,4 @@ with real KVM, to tell a macOS nested-virtualization bug from a gVisor one.
 ## Not yet run
 
 - Firecracker and Kata, and the KVM start loop on bare-metal KVM.
+- `sandbox/gate.sh` with the loopback check and all three controls, on a VM made from `sandbox/lima.yaml` alone.

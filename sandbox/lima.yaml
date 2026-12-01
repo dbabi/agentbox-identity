@@ -1,6 +1,7 @@
 # Lima VM for the sandbox run. From the repo root (macOS 15 or later on an M3 or later, for nested virtualization):
 #   limactl start --name agent-identity-sandbox --set ".mounts[0].location = \"$PWD\"" sandbox/lima.yaml
 # One VM, 4 vCPUs, 4 GiB. The repo is mounted read-only; nothing in the guest is forwarded to the host.
+# Its first boot installs podman, crun, runc and busybox from Ubuntu, and gVisor from gVisor's signed apt repository.
 minimumLimaVersion: 2.0.0
 base:
 - template:_images/ubuntu-26.04
@@ -24,3 +25,14 @@ portForwards:
 containerd:
   system: false
   user: false
+provision:
+- mode: system
+  script: |
+    #!/bin/bash
+    set -eux -o pipefail
+    command -v runsc >/dev/null && exit 0 # installed on an earlier boot
+    export DEBIAN_FRONTEND=noninteractive
+    curl -fsSL https://gvisor.dev/archive.key -o /usr/share/keyrings/gvisor.asc
+    echo "deb [signed-by=/usr/share/keyrings/gvisor.asc] https://storage.googleapis.com/gvisor/releases release main" >/etc/apt/sources.list.d/gvisor.list
+    apt-get update
+    apt-get install -y podman crun runc busybox-static runsc

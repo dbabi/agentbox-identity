@@ -13,12 +13,14 @@ for rt in "$@"; do
     crun|runc) args=(--runtime "$rt") ;;
     runsc-systrap) args=(--runtime /usr/bin/runsc --runtime-flag platform=systrap) ;;
     runsc-kvm) args=(--runtime /usr/bin/runsc --runtime-flag platform=kvm) ;;
+    *) echo "unknown runtime $rt"; exit 2 ;;
   esac
-  podman run --rm --network=none "${args[@]}" --rootfs "$R" /bin/true  # warm-up
+  # $$ keeps the name apart from any container that a crashed run left behind
+  podman run --rm --name "agent-identity-startup-$$-$rt" --network=none "${args[@]}" --rootfs "$R" /bin/true  # warm-up
   ts=()
   for _ in $(seq "$N"); do
     s=$(date +%s%N)
-    podman run --rm --network=none "${args[@]}" --rootfs "$R" /bin/true
+    podman run --rm --name "agent-identity-startup-$$-$rt" --network=none "${args[@]}" --rootfs "$R" /bin/true
     ts+=($(( ($(date +%s%N) - s) / 1000000 )))
   done
   sorted=$(printf '%s\n' "${ts[@]}" | sort -n)

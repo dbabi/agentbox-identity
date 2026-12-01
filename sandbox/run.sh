@@ -2,8 +2,10 @@
 # Runs inside the sandbox VM, as root (sandbox/gate.sh calls it). For each runtime it starts a task container with no
 # network whose only mount is the task's socket directory, and checks from inside:
 #   1. the agent reaches the private service through its socket with its pass
-#   2. the container has no network: the service's TCP port can't be reached, and only loopback exists
+#   2. the container has no network: the service's TCP port can't be reached, and only loopback exists (under gVisor,
+#      no link at all)
 #   3. after the host revokes the task, the same running container is cut off
+# Then a control for each negative check runs the same check with one thing changed, and must fail it.
 # Usage: run.sh BINARY RUNTIME...   (runtimes: crun runc runsc-systrap runsc-kvm)
 set -euo pipefail
 BIN=$1; shift
@@ -41,12 +43,15 @@ cat >"$ROOTFS/bin/check" <<'EOF'
 #!/bin/sh
 A="agentbox-identity agent -socket /run/identity/identity.sock"
 echo "[in] mounts under /run/identity: $(ls /run/identity)"
-echo "[in] interfaces: $(ip -o link | sed 's/: <.*//' | tr '\n' ' ')"
 out=$($A GET /svc/notes/notes 2>&1); echo "[in] via socket: $out"
 case "$out" in "200 "*) ;; *) exit 11;; esac
-# busybox nc has no -z: send nothing and check the exit code (0 = connected). The control run below proves it works.
+# busybox nc has no -z: send nothing and check the exit code (0 = connected). The host-network control proves it works.
 if echo | nc -w 2 127.0.0.1 18182 >/dev/null 2>&1; then echo "[in] service port reachable: FAIL"; exit 12; fi
 echo "[in] direct TCP to 127.0.0.1:18182: refused (no network)"
+# In a network namespace of its own, that probe reaches only the container's loopback. So no other link may exist.
+ip -o link >/tmp/links || exit 14
+ifs=$(sed 's/: <.*//' /tmp/links | tr '\n' ' '); echo "[in] interfaces: $ifs"
+case "$ifs" in ""|"1: lo ") ;; *) echo "[in] a link besides loopback: FAIL"; exit 14;; esac
 echo ready >/tmp/ready
 sleep 3   # the host revokes the task now
 out=$($A GET /svc/notes/notes 2>&1 || true); echo "[in] after revoke: $out"
@@ -56,6 +61,28 @@ EOF
 chmod +x "$ROOTFS/bin/check"
 
 field() { sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p"; }
+# run REVOKE PODMAN-ARG...: run the check in a new task's container, and set rc to its exit code. With REVOKE=yes the
+# host revokes the task 1.5 s in, while the check sleeps.
+run() {
+  local revoke=$1 created task tok start cpid; shift
+  created=$("$BIN" task create -dir "$DIR" -scope notes:read -ttl 2m)
+  task=$(field task <<<"$created"); tok=$(field token <<<"$created")
+  echo "task $task"
+  start=$(date +%s%N)
+  podman run --rm --name "agent-identity-$task" --cap-drop=all --security-opt no-new-privileges "$@" \
+    -v "$DIR/t/$task:/run/identity" -e AGENTBOX_TASK_TOKEN="$tok" \
+    --rootfs "$ROOTFS" /bin/check >"$WORK/out.txt" 2>&1 &
+  cpid=$!
+  if [ "$revoke" = yes ]; then
+    sleep 1.5
+    "$BIN" task revoke -dir "$DIR" "$task" >/dev/null
+    echo "[host] revoked $task"
+  fi
+  rc=0; wait "$cpid" || rc=$?
+  cat "$WORK/out.txt"
+  echo "container run: $(( ($(date +%s%N) - start) / 1000000 )) ms, exit $rc"
+  [ "$revoke" = yes ] || "$BIN" task revoke -dir "$DIR" "$task" >/dev/null
+}
 fail=0
 for rt in "$@"; do
   echo
@@ -67,33 +94,22 @@ for rt in "$@"; do
     runsc-kvm) args=(--runtime /usr/bin/runsc --runtime-flag host-uds=open --runtime-flag platform=kvm) ;;
     *) echo "unknown runtime $rt"; exit 2 ;;
   esac
-  created=$("$BIN" task create -dir "$DIR" -scope notes:read -ttl 2m)
-  task=$(field task <<<"$created"); tok=$(field token <<<"$created")
-  echo "task $task"
-  start=$(date +%s%N)
-  podman run --rm --network=none --cap-drop=all --security-opt no-new-privileges "${args[@]}" \
-    -v "$DIR/t/$task:/run/identity" -e AGENTBOX_TASK_TOKEN="$tok" \
-    --rootfs "$ROOTFS" /bin/check >"$WORK/out-$rt.txt" 2>&1 &
-  cpid=$!
-  sleep 1.5
-  "$BIN" task revoke -dir "$DIR" "$task" >/dev/null
-  echo "[host] revoked $task"
-  rc=0; wait "$cpid" || rc=$?
-  cat "$WORK/out-$rt.txt"
-  echo "container run: $(( ($(date +%s%N) - start) / 1000000 )) ms, exit $rc"
+  run yes --network=none "${args[@]}"
   if [ "$rc" = 0 ]; then echo "PASS $rt"; else echo "FAIL $rt"; fail=1; fi
 done
-# Control: the same check with the host's network must fail at the network check (exit 12), or the probe proves nothing.
-echo
-echo "## control: crun with --network=host (must fail the no-network check)"
-created=$("$BIN" task create -dir "$DIR" -scope notes:read -ttl 2m)
-task=$(field task <<<"$created"); tok=$(field token <<<"$created")
-rc=0
-podman run --rm --network=host --runtime crun -v "$DIR/t/$task:/run/identity" -e AGENTBOX_TASK_TOKEN="$tok" \
-  --rootfs "$ROOTFS" /bin/check >"$WORK/out-control.txt" 2>&1 || rc=$?
-grep -v '^\[in\] interfaces' "$WORK/out-control.txt"
-if [ "$rc" = 12 ]; then echo "PASS control (exit 12: the probe sees a network when there is one)"; else echo "FAIL control (exit $rc)"; fail=1; fi
-"$BIN" task revoke -dir "$DIR" "$task" >/dev/null
+# Controls: each runs the check under crun with one thing changed, and must fail the check it guards, with that check's
+# exit code. If it doesn't, the check proves nothing. None revokes: the network controls stop before the revoke check,
+# and the revoke check's control is the run with no revoke.
+control() {
+  local want=$1 what=$2; shift 2
+  echo
+  echo "## control: $what (must exit $want)"
+  run no "$@"
+  if [ "$rc" = "$want" ]; then echo "PASS control"; else echo "FAIL control (exit $rc)"; fail=1; fi
+}
+control 12 "crun with the host's network: the TCP probe reaches the service" --network=host --runtime crun
+control 14 "crun on podman's bridge network: a link besides loopback" --network=bridge --runtime crun
+control 13 "crun with no revoke: still served after the wait" --network=none --runtime crun
 
 echo
 "$BIN" audit verify "$WORK/audit.jsonl"

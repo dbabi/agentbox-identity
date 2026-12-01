@@ -189,8 +189,21 @@ busybox: no image, no registry, nothing else to trust. The container gets `--net
 gVisor (systrap and KVM platforms) by changing only `--runtime`. gVisor needs `--host-uds=open` to connect to the
 host's socket; that flag lets the sandbox open host Unix sockets that are mounted into it, and nothing else is mounted.
 
-Every negative check has a control that must fail it. The first network probe was vacuous (busybox `nc` has no `-z`),
-and the control run caught that.
+The VM comes from `sandbox/lima.yaml` alone. Its first boot installs podman, crun, runc and a static busybox from
+Ubuntu. It installs gVisor from gVisor's own apt repository, which apt checks against gVisor's key. `sandbox/gate.sh`
+stops if a tool is missing.
+
+Every negative check has a control that must fail it, with that check's exit code. A control runs the same check under
+crun with one thing changed:
+
+- With the host's network, the TCP probe reaches the service.
+- On podman's bridge network, the TCP probe reaches only the container's own loopback, so it passes. That is why the
+  check also requires that no link but loopback exists. The bridge's link fails that. Under gVisor there is no link
+  at all.
+- With no revoke, the request after the wait still gets 200, so the revoke check can fail. This control runs last, so
+  a service that died during the run fails it too.
+
+The first network probe was vacuous (busybox `nc` has no `-z`), and the control run caught that.
 
 Limit: the agent runs as root inside the container, because the socket is mode 0600 and owned by the daemon's user.
 agentbox gives each agent a group (`ag-<agent>`) and the socket mode 0660; that comes with the integration.
