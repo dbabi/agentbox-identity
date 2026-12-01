@@ -133,7 +133,7 @@ port fails, and no link but loopback exists; and after the host revokes the task
 off. Three control runs under crun must each fail one check. The host's network fails the TCP check, podman's bridge
 network fails the loopback check, and a run with no revoke fails the revoke check.
 
-The last run predates the loopback check and the bridge and revoke controls. Output:
+The last run was on a VM made from `sandbox/lima.yaml` alone, with the loopback check and all three controls. Output:
 [results/sandbox.txt](../../results/sandbox.txt).
 
 | Runtime | Result | Interfaces inside |
@@ -142,7 +142,9 @@ The last run predates the loopback check and the bridge and revoke controls. Out
 | runc 1.4.0 | pass | `lo` only |
 | gVisor, systrap platform | pass | none at all |
 | gVisor, KVM platform (nested KVM) | pass | none at all |
-| Control: crun with the host's network | fails the no-network check, as it must | |
+| Control: crun with the host's network | fails the TCP check (exit 12), as it must | |
+| Control: crun on podman's bridge network | fails the loopback check (exit 14), as it must | |
+| Control: crun with no revoke | fails the revoke check (exit 13), as it must | |
 
 gVisor reaches a host Unix socket only with `--host-uds=open`. The host-network control exists because a first version
 of the check was vacuous: busybox `nc` has no `-z`, so the probe "failed" even with a network. The control caught it.
@@ -172,4 +174,3 @@ from a gVisor one.
 ## Not yet run
 
 - Firecracker and Kata, and the KVM start loop on bare-metal KVM.
-- `sandbox/gate.sh` with the loopback check and all three controls, on a VM made from `sandbox/lima.yaml` alone.
